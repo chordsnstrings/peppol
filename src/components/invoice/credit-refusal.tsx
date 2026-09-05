@@ -12,34 +12,39 @@ import { Button } from "@/components/ui/button";
 import { Modal } from "@/components/ui/modal";
 
 /**
- * A credit refusal, on the screens that send without finalising first.
+ * A credit refusal, on every screen that can produce one.
  *
- * The invoice screen finalises through `/api/ledger/credit-control/invoice`,
- * which hands the whole gate back, and draws it there. The other three doors —
- * bulk send on the invoice list, create-and-send in the editor, and the fix-it
- * queue — go straight at the send route, which answers a refusal with the
- * pipeline's sentence and nothing else. So this fetches the gate's own answer
- * to go beside that sentence, and draws it in the same shape the invoice screen
- * draws it in: a verdict, the figures the argument is about, and every ground
- * separately.
+ * Five doors reach the credit gate: the invoice screen finalises through
+ * `/api/ledger/credit-control/invoice`, and bulk send on the invoice list,
+ * create-and-send in the editor, the fix-it queue and the recurring run all go
+ * at the send route. Both answer a refusal the same way — a sentence, and a
+ * reading of the gate beside it — and all five draw it here, in one shape: a
+ * verdict, the figures the argument is about, and every ground separately.
  *
- * It is one component and not three because three would drift, and a second
- * shape of a credit refusal is the one somebody screenshots and argues with.
- * The invoice screen still draws its own copy of this panel; the two should be
- * one, and collapsing them is a change to that screen.
+ * It is one component and not five because five would drift, and a second shape
+ * of a credit refusal is the one somebody screenshots and argues with. The
+ * invoice screen used to hold its own copy of this panel; the half that drifts
+ * is always the half only reached after a refusal, so there is now one.
  */
 
 /**
  * What the gate answers with.
  *
- * Only the fields drawn here are named. A client type that declares more than
- * it shows invites the next person to trust a field nothing has ever displayed.
- * Every amount is a string of minor units in the book's own currency — the one
- * a credit limit is held in, which is not necessarily the currency the invoice
+ * Only the fields drawn here, or read by a screen to decide whether to offer
+ * the override, are named. A client type that declares more than it uses
+ * invites the next person to trust a field nothing has ever displayed. Every
+ * amount is a string of minor units in the book's own currency — the one a
+ * credit limit is held in, which is not necessarily the currency the invoice
  * was raised in.
  */
 export interface CreditGate {
   decision: "allow" | "review" | "refuse" | "unknown";
+  /** False only where something blocking was found that nobody overrode. */
+  allowed: boolean;
+  /** Whether a refusal was let through, which the panel says out loud. */
+  overrode: boolean;
+  /** The whole answer in a sentence, already carrying the figures. */
+  headline: string;
   /** Every ground separately, each saying whether it blocks on its own. */
   reasons: { code: string; blocking: boolean; message: string }[];
   currency: string;
@@ -60,11 +65,34 @@ export interface CreditRefusal {
   /** As the document is spelled, so a batch of twenty says which three stopped. */
   number: string;
   customerName: string;
-  /** The pipeline's own refusal sentence, which already carries the figures. */
-  error: string;
-  /** The gate as the read-only check answers it, or null where it could not be read. */
+  /**
+   * The refusal sentence, which already carries the figures — the pipeline's on
+   * a send, the gate's headline on a finalisation, the permission's where an
+   * override did not hold.
+   *
+   * Null on the invoice screen, which draws this same panel for the advisory
+   * read it makes while the draft is still open: there is a standing to show
+   * and nothing has refused anything yet.
+   */
+  error: string | null;
+  /** The gate the refusal came back with, or null where it could not be read. */
   gate: CreditGate | null;
 }
+
+/**
+ * The verb the screen drawing this panel would use for its own action.
+ *
+ * The invoice screen overrides by finalising, and the send follows separately;
+ * the other four doors override by sending. "Send anyway" on the screen whose
+ * button says Finalise & send names a different action from the one about to
+ * happen, which is how somebody ends up pressing it twice.
+ *
+ * It settles one sentence further down too. Only the invoice's own screen
+ * finalises — every other door is looking at a document from somewhere else —
+ * so this is also how the panel knows not to point a reader at the screen they
+ * are already standing on.
+ */
+export type CreditRefusalVerb = "send" | "finalise";
 
 const GATE_TONE = { allow: "success", review: "warning", refuse: "error", unknown: "neutral" } as const;
 const GATE_WORD = {
@@ -79,12 +107,13 @@ const gateMoney = (v: string | null, currency: string) =>
   v === null ? "—" : `${currency} ${fmtMinor(v, currency, { zero: "zero" })}`;
 
 /**
- * Where this customer stands, asked of the ledger rather than of the refusal.
+ * Where this customer stands right now, asked of the ledger.
  *
- * The send route answers a credit refusal with one sentence, so the figures
- * behind it have to be asked for separately. This is the same check the gate
- * ran, read-only, run again a moment later — which is why the sentence stays on
- * screen as the refusal and these are shown beneath it as the standing.
+ * A refusal now arrives with a gate on it, read by the route that refused, and
+ * that is the one to draw beneath that sentence — it was read in the same
+ * request, so the two belong to each other. This is for where a screen wants
+ * the answer as it is at this moment instead: the invoice screen's advisory
+ * read while a draft is still open, or a refusal that arrived without one.
  *
  * A read that fails answers null rather than throwing: the refusal is the news,
  * and replacing it with "the credit check could not be read" would drop the
@@ -101,17 +130,32 @@ export async function readCreditGate(invoiceId: string): Promise<CreditGate | nu
   }
 }
 
-/** Gather a refused send and everything a person needs to answer it. */
+/**
+ * Gather a refused send and everything a person needs to answer it.
+ *
+ * The gate comes off the refusal itself, because the send route now reads it
+ * in the request that refused. `readCreditGate` is the fallback for a refusal
+ * that carried none — an older answer, or a reader without the grant to read
+ * the books — and it is a fallback rather than the first move, so that the
+ * figures on screen are read as close to the sentence above them as anything
+ * can be.
+ *
+ * The whole error is taken rather than its message so the gate on it survives
+ * the journey. A plain string is accepted too, for a refusal that reached the
+ * screen as a report rather than as something thrown — the recurring run's is.
+ */
 export async function captureCreditRefusal(
   invoice: { id: string; number: string; buyer: { nameEn: string } },
-  error: string,
+  error: unknown,
 ): Promise<CreditRefusal> {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  const echoed = (error as { gate?: CreditGate | null } | null)?.gate ?? null;
   return {
     invoiceId: invoice.id,
     number: invoice.number || "This draft",
     customerName: invoice.buyer.nameEn || "the customer",
-    error,
-    gate: await readCreditGate(invoice.id),
+    error: message,
+    gate: echoed ?? (await readCreditGate(invoice.id)),
   };
 }
 
@@ -119,10 +163,10 @@ export async function captureCreditRefusal(
  * The refusal, drawn.
  *
  * The sentence comes first because it is the answer the send itself gave; the
- * figures and the grounds beneath it are the same check re-read, and they are
- * itemised because "eight hundred over the limit" and "nobody has ever assessed
- * this account" need opposite responses and a single collapsed verdict cannot
- * tell them apart.
+ * figures and the grounds beneath it are the gate read alongside it, and they
+ * are itemised because "eight hundred over the limit" and "nobody has ever
+ * assessed this account" need opposite responses and a single collapsed verdict
+ * cannot tell them apart.
  *
  * Every figure is in the book's own currency, which is the currency a credit
  * limit is held in and not necessarily the one this invoice was raised in. The
@@ -130,9 +174,12 @@ export async function captureCreditRefusal(
  */
 export function CreditRefusalPanel({
   refusal,
+  verb = "send",
   override,
 }: {
   refusal: CreditRefusal;
+  /** What the screen drawing this would call its own action. */
+  verb?: CreditRefusalVerb;
   /** The override controls, offered where a refusal can be answered with a reason. */
   override?: {
     reason: string;
@@ -142,21 +189,37 @@ export function CreditRefusalPanel({
   };
 }) {
   const gate = refusal.gate;
+  // Nothing has been answered and nothing has been read, so there is nothing to
+  // say. The invoice screen draws this panel unconditionally beside its
+  // advisory read, which is not always in yet.
+  if (!gate && !refusal.error) return null;
+
   const cur = gate?.currency ?? BOOK_CURRENCY;
   /* Figures are shown only where the check actually ran. An unresolved customer
    * or an entity whose books are not open produces no exposure and no limit,
    * and a row of dashes reads like "nil" rather than "not asked". */
   const measured = gate !== null && gate.decision !== "unknown";
+  /* Shown unless it is the gate's own headline again, which the grounds below
+   * already carry. A finalisation refusal answers with that sentence and
+   * nothing else; a send answers with a longer one, and an override that did
+   * not hold answers with the permission — both of those are news. */
+  const sentence = refusal.error && refusal.error !== gate?.headline ? refusal.error : null;
+  const done = verb === "finalise" ? "finalised" : "sent";
 
   return (
     <div className="space-y-3">
-      <p className="text-sm text-destructive">{refusal.error}</p>
+      {sentence && <p className="text-sm text-destructive">{sentence}</p>}
 
       {gate && (
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={GATE_TONE[gate.decision]} size="sm">
             {GATE_WORD[gate.decision]}
           </Badge>
+          {gate.overrode && (
+            <Badge tone="warning" size="sm">
+              Overridden, on the record
+            </Badge>
+          )}
         </div>
       )}
 
@@ -178,6 +241,11 @@ export function CreditRefusalPanel({
         </dl>
       )}
 
+      {/* A gate with no grounds still said something — that the customer names
+          nobody to check against, or that the check could not run at all — and
+          the headline is the whole of it. */}
+      {gate && gate.reasons.length === 0 && <p className="text-xs text-muted-foreground">{gate.headline}</p>}
+
       {gate && gate.reasons.length > 0 && (
         <ul className="space-y-2">
           {gate.reasons.map((r) => (
@@ -194,18 +262,20 @@ export function CreditRefusalPanel({
       {gate?.caveat && <p className="text-xs text-muted-foreground">{gate.caveat}</p>}
 
       {/* Said where the standing could not be read, so nobody reads the absence
-          of the figures as an absence of anything to say about the customer. */}
+          of the figures as an absence of anything to say about the customer.
+          The invoice's own screen asks the same question a second way, which is
+          worth pointing at from everywhere except that screen. */}
       {!gate && (
         <p className="text-xs text-muted-foreground">
           Where {refusal.customerName} stands could not be read just now, so the sentence above is all this screen
-          has. The invoice&rsquo;s own screen asks the same question again.
+          has.{verb === "send" ? " The invoice’s own screen asks the same question again." : ""}
         </p>
       )}
 
       {override && (
         <div className="space-y-2 rounded-lg border border-destructive/25 bg-destructive/[0.06] p-3">
           <p className="flex items-center gap-1.5 text-xs font-semibold text-destructive">
-            <ShieldAlert className="size-3.5" /> Send anyway
+            <ShieldAlert className="size-3.5" /> {verb === "finalise" ? "Finalise anyway" : "Send anyway"}
           </p>
           <p className="text-xs text-muted-foreground">
             An override is allowed and is never silent: the reason, the limit, what the customer already carries
@@ -219,7 +289,7 @@ export function CreditRefusalPanel({
             value={override.reason}
             onChange={(e) => override.setReason(e.target.value)}
             placeholder="Cash on delivery agreed with the customer"
-            aria-label={`Why ${refusal.number} is being sent over a credit refusal`}
+            aria-label={`Why ${refusal.number} is being ${done} over a credit refusal`}
           />
           <Button
             size="sm"
@@ -229,7 +299,7 @@ export function CreditRefusalPanel({
             disabled={!override.reason.trim()}
             onClick={override.onConfirm}
           >
-            Override &amp; send
+            Override &amp; {verb}
           </Button>
         </div>
       )}

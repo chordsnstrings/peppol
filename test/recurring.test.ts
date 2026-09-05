@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
 import { PrismaClient } from "@prisma/client";
 import { advanceDate, isDue, cadenceLabel } from "@/lib/domain/recurring";
+import { runRecurring } from "@/lib/recurring-client";
 import type { Entity, InvoiceEvent, RecurringTemplate } from "@/lib/domain/types";
 
 /**
@@ -352,5 +353,95 @@ d("running the due templates, with somebody behind it", () => {
     // anybody reads this back, because the exposure will have moved.
     expect(override.detail).toContain("AED 2,000.00");
     expect(override.detail).toContain("AED 1,050.00");
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* What the recurring screen's own run posts, and reads back           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * `runRecurring` is the only run the browser has, and it answered
+ * `{ generated, sent }` and posted no body at all.
+ *
+ * So the report above — which invoices were raised and refused, and why — was
+ * dropped on the floor between the route and the screen. A template every one
+ * of whose invoices credit control stopped reported "generated 1, sent 0",
+ * which is exactly what a template nobody had set to autosend reports, and the
+ * drafts sat where nobody would think to look for them. And with no body, no
+ * screen could hand the run a reason to send over such a refusal.
+ *
+ * No database and no server here: this is about what leaves the browser and
+ * what reaches the screen from what the route answers.
+ */
+describe("what the recurring screen's own run posts", () => {
+  const posted: { url: string; body: unknown }[] = [];
+  let reply: { status: number; payload: unknown } = { status: 200, payload: {} };
+
+  beforeAll(() => {
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      posted.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify(reply.payload), {
+        status: reply.status,
+        headers: { "content-type": "application/json" },
+      });
+    });
+  });
+  afterAll(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("carries a reason when there is one, and an empty body when there is not", async () => {
+    reply = { status: 200, payload: { generated: 0, sent: 0 } };
+
+    await runRecurring();
+    expect(posted.at(-1)!.url).toBe("/api/recurring/run");
+    expect(posted.at(-1)!.body).toEqual({});
+
+    // Trimmed, because a reason of three spaces is not a reason and the gate
+    // would take it as one.
+    await runRecurring("  Cash on delivery agreed with the yard  ");
+    expect(posted.at(-1)!.body).toEqual({ creditOverrideReason: "Cash on delivery agreed with the yard" });
+
+    await runRecurring("   ");
+    expect(posted.at(-1)!.body).toEqual({});
+  });
+
+  it("hands back every invoice the run raised and could not send, with its reason", async () => {
+    reply = {
+      status: 200,
+      payload: {
+        generated: 2,
+        sent: 1,
+        notSent: [
+          {
+            invoiceId: "rec-refused-1",
+            number: "REC-2026-00007",
+            error: "REC-2026-00007 was not sent. Marina Works LLC is over their limit by AED 100.00.",
+          },
+        ],
+        notSentNote: "1 invoice was raised and not sent.",
+      },
+    };
+
+    const run = await runRecurring();
+
+    expect(run.generated).toBe(2);
+    expect(run.sent).toBe(1);
+    // Whole, not counted: the number says which document, and the sentence is
+    // what tells a credit refusal from a template nobody set to autosend.
+    expect(run.notSent).toHaveLength(1);
+    expect(run.notSent[0].invoiceId).toBe("rec-refused-1");
+    expect(run.notSent[0].number).toBe("REC-2026-00007");
+    expect(run.notSent[0].error).toContain("over their limit");
+  });
+
+  it("says nothing was refused rather than leaving the screen to guess", async () => {
+    // A run with no refusals answers without the key at all, and a screen that
+    // had to check for undefined would draw the dialog on a missing field
+    // sooner or later.
+    reply = { status: 200, payload: { generated: 1, sent: 1 } };
+
+    expect((await runRecurring()).notSent).toEqual([]);
   });
 });

@@ -7,11 +7,21 @@ import { Repeat, Plus, Play, Trash2, Zap, CalendarClock } from "lucide-react";
 import { useAppState } from "@/lib/app-state";
 import { useCollection } from "@/lib/db/hooks";
 import { useInvoices } from "@/hooks/use-entity-data";
-import { saveTemplate, deleteTemplate, makeTemplateFromInvoice, makeInvoiceFromTemplate } from "@/lib/db/repo";
+import {
+  saveTemplate,
+  deleteTemplate,
+  makeTemplateFromInvoice,
+  makeInvoiceFromTemplate,
+  refusedOnCredit,
+  sendInvoice,
+} from "@/lib/db/repo";
+import { getById } from "@/lib/db/database";
 import { runRecurring } from "@/lib/recurring-client";
 import { CADENCES, cadenceLabel, isDue } from "@/lib/domain/recurring";
 import { formatMoney } from "@/lib/domain/money";
 import { formatDate } from "@/lib/utils";
+import { useGatewayMode } from "@/lib/gateway/mode";
+import { SIMULATED_SEND_NOTE } from "@/lib/gateway/disclosure";
 import type { Invoice, RecurringCadence, RecurringTemplate } from "@/lib/domain/types";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
@@ -20,6 +30,11 @@ import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/controls";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Modal, ConfirmDialog } from "@/components/ui/modal";
+import {
+  captureCreditRefusal,
+  CreditRefusalDialog,
+  type CreditRefusal,
+} from "@/components/invoice/credit-refusal";
 import { toast } from "sonner";
 
 const inputCls =
@@ -39,6 +54,13 @@ export default function RecurringPage() {
   const [deleting, setDeleting] = React.useState<RecurringTemplate | null>(null);
   const [running, setRunning] = React.useState(false);
   const [busyId, setBusyId] = React.useState<string | null>(null);
+  /* What the last run raised and could not send. Held whole rather than counted:
+   * a credit refusal is not a template that failed to generate, and telling the
+   * two apart is the difference between "look at the schedule" and "look at the
+   * customer". */
+  const [refusals, setRefusals] = React.useState<CreditRefusal[]>([]);
+  const [overriding, setOverriding] = React.useState<string | null>(null);
+  const gateway = useGatewayMode();
 
   // New-template form state
   const [srcId, setSrcId] = React.useState("");
@@ -88,19 +110,96 @@ export default function RecurringPage() {
     await saveTemplate({ ...t, active: v });
   };
 
+  /**
+   * Run every template that has fallen due, and say what stopped.
+   *
+   * An autosend finalises the draft it has just raised, and finalising is where
+   * the customer's credit limit is checked — so a run can raise six invoices
+   * and send four. It used to report the count and nothing else, which made the
+   * two that credit control refused look exactly like two templates nobody had
+   * set to autosend, and left the drafts sitting where nobody would think to
+   * look for them.
+   *
+   * Each refusal is drawn in full below, on the document it belongs to, with
+   * the override the other four doors have.
+   */
   const runDue = async () => {
     setRunning(true);
     try {
-      const { generated, sent } = await runRecurring();
-      toast.success(
-        generated === 0 ? "Nothing due" : `Generated ${generated} invoice${generated === 1 ? "" : "s"}`,
-        { description: sent > 0 ? `${sent} sent automatically.` : undefined },
+      const run = await runRecurring();
+      /* The invoice the run named, read back for the customer's name — the run
+       * answers with a number, a reason and an id, which is what a report is
+       * for, and the panel wants the name a person would recognise. */
+      setRefusals(
+        await Promise.all(
+          run.notSent.map(async (r) => {
+            const inv = (await getById("invoices", r.invoiceId)) as Invoice | undefined;
+            return captureCreditRefusal(
+              { id: r.invoiceId, number: r.number, buyer: { nameEn: inv?.buyer.nameEn ?? "" } },
+              r.error,
+            );
+          }),
+        ),
       );
+      const stopped =
+        run.notSent.length > 0
+          ? `${run.notSent.length} stopped by credit control — the reasons are below.`
+          : null;
+      const description = [run.sent > 0 ? `${run.sent} sent automatically.` : null, stopped]
+        .filter(Boolean)
+        .join(" ");
+      const title = run.generated === 0 ? "Nothing due" : `Generated ${run.generated} invoice${run.generated === 1 ? "" : "s"}`;
+      /* A run that stopped a sale is not a success, whatever else it managed.
+       * Congratulating somebody on it is how the refusal below goes unread. */
+      if (stopped) toast.warning(title, { description });
+      else toast.success(title, { description: description || undefined });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Couldn't run");
     } finally {
       setRunning(false);
     }
+  };
+
+  /**
+   * Send one of the refused invoices, on a reason.
+   *
+   * The run itself takes a reason that covers every document it raises, and
+   * that is no use here: nobody could have given it before seeing the refusal,
+   * and a run that has already advanced its templates never revisits the drafts
+   * it left behind. So each is sent from here through the same route the
+   * invoice list and the fix-it queue use, which checks the grant that releases
+   * credit holds against the entity before it takes the reason and writes the
+   * override onto that invoice's own timeline.
+   */
+  const overrideSend = async (r: CreditRefusal, reason: string) => {
+    const inv = (await getById("invoices", r.invoiceId)) as Invoice | undefined;
+    if (!inv || !currentEntity) return;
+    setOverriding(r.invoiceId);
+    try {
+      const sent = await sendInvoice(inv, currentEntity, { creditOverrideReason: reason });
+      setRefusals((prev) => prev.filter((x) => x.invoiceId !== r.invoiceId));
+      toast.warning(`${r.number} sent over a credit refusal`, {
+        description:
+          sent.exchangeStatus === "UNDELIVERABLE_NO_PARTICIPANT"
+            ? `${r.customerName} isn't reachable on the network yet, so nothing was delivered. The override is on the timeline either way.`
+            : gateway.simulated
+              ? SIMULATED_SEND_NOTE
+              : "The reason, the limit and the grounds are on the invoice's timeline.",
+      });
+    } catch (e) {
+      if (refusedOnCredit(e)) {
+        // Sentence and figures replaced together: the second refusal was
+        // decided on a second reading of the gate, and half of each would be an
+        // argument that does not add up.
+        const again = await captureCreditRefusal(inv, e);
+        setRefusals((prev) => prev.map((x) => (x.invoiceId === r.invoiceId ? again : x)));
+      } else {
+        toast.error(`${r.number} still couldn't be sent`, {
+          description: e instanceof Error ? e.message : undefined,
+        });
+      }
+    }
+    setOverriding(null);
   };
 
   return (
@@ -224,6 +323,18 @@ export default function RecurringPage() {
           </div>
         </div>
       </Modal>
+
+      {/* Which of the run's invoices credit control stopped, and what may be
+          done about it without going hunting for the drafts. */}
+      <CreditRefusalDialog
+        open={refusals.length > 0}
+        refusals={refusals}
+        title={refusals.length === 1 ? "1 wasn't sent — credit" : `${refusals.length} weren't sent — credit`}
+        lede="Each of these was raised and left as a draft. Nothing is wrong with the documents — each names a customer, a limit and the grant that can let it through."
+        busyId={overriding}
+        onOverride={(r, reason) => void overrideSend(r, reason)}
+        onClose={() => setRefusals([])}
+      />
 
       <ConfirmDialog
         open={Boolean(deleting)}

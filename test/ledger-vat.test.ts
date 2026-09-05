@@ -4,7 +4,11 @@ import { PrismaClient } from "@prisma/client";
 import { postInvoice } from "@/lib/server/ledger/ar";
 import { postBill } from "@/lib/server/ledger/ap";
 import { post, reverse } from "@/lib/server/ledger/post";
-import { vatReturn, registrationThreshold, correctionsToFiledPeriods } from "@/lib/server/ledger/vat";
+import {
+  vatReturn, registrationThreshold, correctionsToFiledPeriods,
+  VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR,
+} from "@/lib/server/ledger/vat";
+import { rateToScaled, convert } from "@/lib/server/ledger/revaluation";
 import { openBooks, openFiscalYear } from "@/lib/server/ledger/setup";
 import { recordFiling, recordRegistration } from "@/lib/server/ledger/tax-periods";
 import type { Invoice, InvoiceLine, TaxProfileCode } from "@/lib/domain/types";
@@ -937,6 +941,45 @@ d("VAT 201 return", () => {
     });
 
     /**
+     * And it converts it with the ledger's own arithmetic, not a second copy
+     * of it.
+     *
+     * This module used to hold its own 1e9 scale and its own half-up rounding,
+     * written to match `revaluation.ts` and identical to it on the day it was
+     * written — which is the whole of what two copies of a rounding rule ever
+     * promise. What the two of them round is the same rate applied to the same
+     * books: the balances a revaluation posts, and the threshold that decides
+     * whether a disclosure is owed on them. So the figure is asserted against
+     * the shared conversion rather than against a number typed here, because a
+     * number typed here would go on passing after they parted.
+     */
+    it("converts the threshold with the same arithmetic a revaluation converts a balance with", async () => {
+      // Ten decimal places, which is what the column holds and the place where
+      // a rate has to be rounded rather than dropped.
+      const rate = "3.6712345675";
+      await db.fxRate.create({
+        data: {
+          orgId: ORG, entityId: ENT, currency: "AED",
+          rate, rateDate: new Date("2026-06-29"), source: "TEST",
+        },
+      });
+      try {
+        const inOther = await correctionsToFiledPeriods({
+          orgId: ORG, entityId: ENT,
+          from: new Date("2026-04-01T00:00:00Z"), to: new Date("2026-06-30T00:00:00Z"),
+          currency: "EUR",
+        });
+
+        expect(inOther.rate!.rateDate).toBe("2026-06-29");
+        expect(inOther.thresholdInBookCurrencyMinor)
+          .toBe(convert(VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR, rateToScaled(rate)).toString());
+      } finally {
+        // The rest of this block reads the rate on file for its own periods.
+        await db.fxRate.deleteMany({ where: { orgId: ORG, entityId: ENT, rateDate: new Date("2026-06-29") } });
+      }
+    });
+
+    /**
      * And where the conversion cannot be made, the answer is that the test was
      * not made. Not the comparison at face value, and not silence — a period
      * that says nothing about Article 10 is read as a period that passed it.
@@ -1113,5 +1156,29 @@ describe("the VAT screen shows what the VAT route serves", () => {
     expect(screen, "the screen treats an untested period as a period that passed the test")
       .toMatch(/overThreshold === null/);
     expect(screen).toMatch(/not tested/);
+  });
+});
+
+/**
+ * One rounding rule, in one place.
+ *
+ * The behaviour is covered above; this is the shape of the code that keeps it
+ * coverable. `vat.ts` reimplemented the scale and the half-up rounding that
+ * `revaluation.ts` already had, because those were not exported — two copies
+ * that agreed until one of them was corrected, converting the two figures that
+ * have to agree: the closing rate a revaluation posts at, and the Article 10
+ * threshold a voluntary disclosure turns on.
+ */
+describe("the VAT return shares the ledger's rate arithmetic rather than copying it", () => {
+  const src = readFileSync("src/lib/server/ledger/vat.ts", "utf8");
+
+  it("imports the conversion from the module that owns it", () => {
+    expect(src, "vat.ts has stopped importing the rate arithmetic it shares with revaluation.ts")
+      .toMatch(/import \{[^}]*\brateToScaled\b[^}]*\bconvert\b[^}]*\} from "\.\/revaluation"/);
+  });
+
+  it("keeps no scale of its own for a rate to be applied at", () => {
+    expect(src, "a second 1e9 rate scale has appeared in vat.ts — two of them agree only until one is edited")
+      .not.toMatch(/1_000_000_000n|1000000000n/);
   });
 });

@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/server/prisma";
 import { EMIRATES } from "@/lib/domain/peppol";
 import { LedgerError } from "./post";
+import { rateToScaled, convert } from "./revaluation";
 import { filingFor, getRegistration, taxPeriodFor, ASSUMED_RULE } from "./tax-periods";
 import { MARGIN_TAX_MEMO } from "./ar";
 
@@ -774,34 +775,35 @@ export async function vatReturn(opts: {
 export const VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR = 1_000_000n;
 
 /**
- * The scale a rate is applied at, which is `post.ts`'s and `revaluation.ts`'s.
+ * The scale a rate is applied at, and the rounding that applies it, are
+ * `revaluation.ts`'s — imported as `rateToScaled` and `convert` rather than
+ * written out again here.
  *
  * Every foreign amount in this ledger reached the books by being multiplied by
  * a rate scaled to 1e9 and rounded half up. The threshold is converted by the
  * same arithmetic: worked out any other way it would land a fil or two from
  * where the figures it is compared against would have put it, and that gap
  * decides the answer on exactly the movements sitting closest to the threshold,
- * which are the only ones where the answer was ever in doubt.
- */
-const RATE_SCALE = 1_000_000_000n;
-
-/**
- * A decimal rate string as an integer scaled by 1e9, half up, or null where it
- * is not a rate. The column is a positive Decimal(20,10), so `null` here means
- * something has gone wrong rather than something a user did — and the caller
- * treats it as no rate at all, which is the answer that refuses to guess.
+ * which are the only ones where the answer was ever in doubt. This file used to
+ * carry its own copy of the scale and the rounding, identical to that one on
+ * the day it was written — which is the arrangement that stops being true the
+ * first time somebody corrects one of them.
+ *
+ * What is kept here is the failure, which is genuinely different. A revaluation
+ * asked to post at a rate it cannot read refuses; the rate below came out of a
+ * positive Decimal(20,10) column rather than from a person, so one that cannot
+ * be read is something wrong here rather than something a user did, and the
+ * answer that refuses to guess is that the threshold test could not be made —
+ * not the whole VAT return failing over the arithmetic beside it.
  */
 function scaledRate(rate: string): bigint | null {
-  const m = /^\s*(\d+)(?:\.(\d*))?\s*$/.exec(rate);
-  if (!m) return null;
-  const frac = (m[2] ?? "").padEnd(10, "0");
-  let scaled = BigInt(m[1] + frac.slice(0, 9));
-  if (Number(frac[9] ?? "0") >= 5) scaled += 1n;
-  return scaled === 0n ? null : scaled;
+  try {
+    return rateToScaled(rate);
+  } catch (e) {
+    if (e instanceof LedgerError) return null;
+    throw e;
+  }
 }
-
-/** Half up, in integers. The threshold is positive, so there is no sign to carry. */
-const atRate = (minor: bigint, scaled: bigint) => (minor * scaled + RATE_SCALE / 2n) / RATE_SCALE;
 
 /**
  * AED 10,000 in the currency the books are kept in, and the rate that got it
@@ -847,7 +849,7 @@ async function thresholdInBookCurrency(opts: {
   const scaled = scaledRate(text);
   if (scaled === null) return { minor: null, rate: null };
   return {
-    minor: atRate(VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR, scaled),
+    minor: convert(VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR, scaled),
     rate: { rate: text, rateDate: row.rateDate.toISOString().slice(0, 10) },
   };
 }

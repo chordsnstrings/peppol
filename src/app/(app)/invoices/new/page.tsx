@@ -240,7 +240,7 @@ export default function InvoiceEditorPage() {
        * dialog: nothing here needs correcting, and the way past it is a reason
        * from somebody who holds the grant. Everything else does close it. */
       if (refusedOnCredit(e)) {
-        setRefusal(await captureCreditRefusal(live, (e as Error).message));
+        setRefusal(await captureCreditRefusal(live, e));
         return;
       }
       setConfirmSend(false);

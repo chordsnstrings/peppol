@@ -79,7 +79,7 @@ export default function FixitPage() {
            * invoice — with the reason, because arriving on a valid-looking
            * invoice with no explanation is how somebody presses Send again. */
           if (refusedOnCredit(e)) {
-            setRefusal(await captureCreditRefusal(inv, (e as Error).message));
+            setRefusal(await captureCreditRefusal(inv, e));
             return;
           }
           const issues = (e as { issues?: unknown }).issues;
@@ -99,9 +99,11 @@ export default function FixitPage() {
    *
    * The reason goes to the send route, which checks the grant that releases
    * credit holds against this entity before it takes it and writes the override
-   * onto the invoice's own timeline. A second refusal replaces the sentence in
+   * onto the invoice's own timeline. A second refusal replaces the first in
    * place rather than closing the dialog, so the grounds stay in front of
-   * whoever is reading them.
+   * whoever is reading them — and it replaces the figures as well as the
+   * sentence, because the second refusal was decided on a second reading of the
+   * gate and half of each would add up to neither.
    */
   const overrideSend = async (r: CreditRefusal, reason: string) => {
     const inv = (await getById("invoices", r.invoiceId)) as Invoice | undefined;
@@ -120,7 +122,7 @@ export default function FixitPage() {
       });
     } catch (e) {
       if (refusedOnCredit(e)) {
-        setRefusal({ ...r, error: (e as Error).message });
+        setRefusal(await captureCreditRefusal(inv, e));
       } else {
         toast.error(`${r.number} still couldn't be sent`, {
           description: e instanceof Error ? e.message : undefined,

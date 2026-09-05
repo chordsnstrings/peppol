@@ -403,8 +403,21 @@ export async function allowanceView(opts: {
   }
   const rates = normaliseRates(opts.rates);
 
-  const [currency, ageing, carried, history] = await Promise.all([
-    currencyOf(opts.orgId, opts.entityId),
+  /*
+   * The book is read first, alone, rather than in the gather below.
+   *
+   * Every read here refuses for an entity that has no ledger, and `Promise.all`
+   * rejects with whichever of them loses the race — so the sentence a user got
+   * depended on which query the database answered first. "The receivables
+   * control account does not exist" and "No ledger has been opened" describe
+   * the same situation and send somebody to two different places, and only one
+   * of them is where the work actually is.
+   *
+   * One extra round trip buys a refusal that is the same every time.
+   */
+  const currency = await currencyOf(opts.orgId, opts.entityId);
+
+  const [ageing, carried, history] = await Promise.all([
     receivablesAgeing({ orgId: opts.orgId, entityId: opts.entityId, asOf }),
     carriedAllowance({ orgId: opts.orgId, entityId: opts.entityId, asOf }),
     allowanceHistory({ orgId: opts.orgId, entityId: opts.entityId }),
@@ -473,8 +486,10 @@ export async function raiseAllowance(opts: {
   // Returning nought for both would be this module asserting a position it had
   // not looked at, which is exactly the kind of quiet untruth the disclosure
   // above it exists to stop.
-  const [currency, ageing, carried, already] = await Promise.all([
-    currencyOf(opts.orgId, opts.entityId),
+  // Read first and alone, for the reason `allowanceView` gives above it.
+  const currency = await currencyOf(opts.orgId, opts.entityId);
+
+  const [ageing, carried, already] = await Promise.all([
     receivablesAgeing({ orgId: opts.orgId, entityId: opts.entityId, asOf }),
     carriedAllowance({ orgId: opts.orgId, entityId: opts.entityId, asOf }),
     prisma.journalEntry.findFirst({

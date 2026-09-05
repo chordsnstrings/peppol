@@ -182,7 +182,7 @@ export default function InvoicesPage() {
         ok++;
       } catch (e) {
         if (refusedOnCredit(e)) {
-          refused.push(await captureCreditRefusal(inv, (e as Error).message));
+          refused.push(await captureCreditRefusal(inv, e));
           continue;
         }
         const issues = (e as { issues?: unknown }).issues;
@@ -243,13 +243,13 @@ export default function InvoicesPage() {
       });
     } catch (e) {
       if (refusedOnCredit(e)) {
-        // The new answer replaces the old one in place: whoever tendered the
-        // reason is still standing in front of this invoice, and losing the
-        // grounds at the moment they are being read is how somebody presses
-        // Send again.
-        setRefusals((prev) =>
-          prev.map((x) => (x.invoiceId === r.invoiceId ? { ...x, error: (e as Error).message } : x)),
-        );
+        // The new answer replaces the old one in place, sentence and figures
+        // together: whoever tendered the reason is still standing in front of
+        // this invoice, losing the grounds at the moment they are being read is
+        // how somebody presses Send again, and a new sentence over the first
+        // refusal's figures would be an argument that does not add up.
+        const again = await captureCreditRefusal(inv, e);
+        setRefusals((prev) => prev.map((x) => (x.invoiceId === r.invoiceId ? again : x)));
       } else {
         toast.error(`${r.number} still couldn't be sent`, {
           description: e instanceof Error ? e.message : undefined,

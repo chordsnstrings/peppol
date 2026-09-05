@@ -364,7 +364,9 @@ export function refusedOnCredit(e: unknown): boolean {
  *
  * The status travels on the thrown error because it is the only thing that
  * separates a credit refusal, which a person may answer, from a document fault,
- * which they have to correct. `refusedOnCredit` reads it.
+ * which they have to correct. `refusedOnCredit` reads it, and the gate the
+ * route echoed travels with it so the screen can itemise the refusal without
+ * asking a second question about it.
  */
 export async function sendInvoice(inv: Invoice, _entity: Entity, opts: SendOptions = {}): Promise<Invoice> {
   // Fast client-side check so blocking issues surface without a round-trip.
@@ -383,8 +385,20 @@ export async function sendInvoice(inv: Invoice, _entity: Entity, opts: SendOptio
     throw Object.assign(new Error("Invoice has blocking errors"), { issues: body.issues, status: 422 });
   }
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw Object.assign(new Error(body.error ?? "Send failed"), { status: res.status });
+    const body = (await res.json().catch(() => ({}))) as { error?: string; gate?: unknown };
+    /* The gate travels with the refusal. The route reads it in the request
+     * that refused, so a screen draws the limit, the exposure and every ground
+     * without going back for them — and without the figures on screen coming
+     * from a read a whole round trip later than the sentence above them.
+     *
+     * It is passed through as `unknown` because this module knows nothing about
+     * how a gate is drawn and has no business declaring its shape;
+     * `credit-refusal.tsx` owns that and reads it off the error. Null where the
+     * route sent none, which is every refusal that is not about credit. */
+    throw Object.assign(new Error(body.error ?? "Send failed"), {
+      status: res.status,
+      gate: body.gate ?? null,
+    });
   }
   const { invoice } = (await res.json()) as { invoice: Invoice };
   touch("invoices");

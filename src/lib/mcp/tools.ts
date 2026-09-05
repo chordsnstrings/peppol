@@ -288,7 +288,8 @@ export const MCP_TOOLS: McpTool[] = [
   {
     name: "get_usage",
     description:
-      "Get this year's billable-exchange usage and plan allowance for an entity (used, included, remaining, overage).",
+      "Get this year's billable-exchange usage and plan allowance for an entity (used, included, remaining, overage). " +
+      "An entityId this workspace does not have is an error rather than a count of nothing, so a nought here is a real one.",
     inputSchema: {
       type: "object",
       properties: { entityId: { type: "string" } },

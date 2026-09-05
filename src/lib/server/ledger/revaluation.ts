@@ -54,8 +54,15 @@ const SCALE = 1_000_000_000n;
  * The rate arrives as Decimal(20,10) and is turned into an integer here rather
  * than being passed through `Number`, because the whole point of storing it as
  * a decimal was that binary floating point cannot hold 3.6725 exactly.
+ *
+ * Exported for `vat.ts`, which converts the Article 10 disclosure threshold
+ * into the currency the books are kept in and has to land on the fil this
+ * lands on. It had its own copy of this arithmetic; two copies of a rounding
+ * rule agree only until somebody edits one of them, and the movements where
+ * that would show are the ones sitting closest to the threshold, which are the
+ * only ones whose answer was ever in doubt.
  */
-function rateToScaled(rate: string): bigint {
+export function rateToScaled(rate: string): bigint {
   const m = /^\s*(\d+)(?:\.(\d*))?\s*$/.exec(rate);
   if (!m) {
     throw new LedgerError(`"${rate}" is not a usable exchange rate. A rate looks like 3.6725.`);
@@ -74,8 +81,17 @@ function rateToScaled(rate: string): bigint {
  * Deliberately the same algorithm as `toFunctional` in post.ts: the carrying
  * amount this is compared against was produced by that function, so any
  * difference in rounding would show up as a phantom revaluation difference.
+ *
+ * The sign is carried around the rounding rather than through it. Adding half
+ * the scale and dividing rounds a positive amount half up, but BigInt division
+ * truncates towards zero, so the same expression applied to a negative amount
+ * rounds it towards zero instead — -1.5 to -1 where +1.5 goes to +2. Taking
+ * the magnitude first makes the rule symmetric, which is what `toFunctional`
+ * does and what a balance and its reversal have to agree on.
+ *
+ * Exported with `rateToScaled` for `vat.ts`; see the note there.
  */
-function convert(amountMinor: bigint, scaledRate: bigint): bigint {
+export function convert(amountMinor: bigint, scaledRate: bigint): bigint {
   const neg = amountMinor < 0n;
   const abs = neg ? -amountMinor : amountMinor;
   const out = (abs * scaledRate + SCALE / 2n) / SCALE;

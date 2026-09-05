@@ -17,6 +17,9 @@ language.
 
 The AI acts as your workspace: every tool call is scoped to your org, and you can
 revoke an API key (or, for OAuth, the refresh token) to cut access instantly.
+Where the connection signed in with OAuth it also acts as *you* — the access
+token names the person who approved it — and that difference decides exactly one
+thing, the credit override below.
 
 ## OAuth 2.1 (sign-in)
 
@@ -46,7 +49,7 @@ Most connector UIs need only the endpoint URL; they handle the rest.
 | `validate_invoice` | Check a payload (totals, issues, can-send) without saving |
 | `create_invoice` | Create an invoice; `send: true` also transmits it to the FTA/Peppol |
 | `send_invoice` | Send an existing invoice (UBL + Tax Data Document → gateway) |
-| `get_usage` | This year's billable-exchange usage vs. plan allowance |
+| `get_usage` | This year's billable-exchange usage vs. plan allowance; an `entityId` this workspace does not have is an error, not a reading of nought |
 
 Amounts are integer **minor units** (fils; 1 AED = 100).
 
@@ -89,19 +92,34 @@ that raises an invoice, so whoever raised the document cannot clear their own
 refusal — and it is checked against the person who holds it, not against the
 connection.
 
-**As things stand, no override sent through a tool is accepted.** This endpoint
-hands each tool the tenant it is acting for and not the person behind the token,
-so every tool call reaches the credit gate naming nobody, and an override nobody
-can be held to is refused:
+So whether an override can be taken at all depends on which of the two sign-ins
+opened the connection.
+
+**Signed in with OAuth**, the access token carries the user id of the person who
+approved the connection, and the endpoint hands it to the tool along with the
+tenant. The override is accepted where that person holds `ar.credit_hold`, and
+the invoice's timeline records their name against the reason. Where they hold
+the grant that raises invoices but not that one, they are refused here exactly
+as they are refused on the invoice screen, which is the point of its being a
+separate grant.
+
+**With a workspace API key**, nobody is named — a key authenticates a workspace
+and there is nothing behind it to hold a grant — so an override sent with one is
+refused:
 
 > An override has to be somebody's. This request authenticated a workspace
 > rather than a person, so there is nobody to hold "ar.credit_hold".
 
-The credit grounds and the figures come back with it, because the reason the
-sale was stopped is the customer and not the sign-in. So the way past a refusal
-today is a person: somebody holding `ar.credit_hold` releases the account or
-raises the limit in **Accounting → Credit control**, or finalises that one
-invoice over the refusal from the invoice screen. Then the tool sends it.
+Either refusal comes back with the credit grounds and the figures on it — the
+limit, what the customer already carries and where this document would take them
+— because the reason the sale was stopped is the customer, not the sign-in. And
+neither writes anything: a refused override leaves the invoice a draft with an
+unmarked timeline, so nothing reads later as an override that was allowed.
+
+The way past a refusal a key cannot override is a person: somebody holding
+`ar.credit_hold` releases the account or raises the limit in **Accounting →
+Credit control**, or finalises that one invoice over the refusal from the
+invoice screen. Then the tool sends it.
 
 ## Connect from each client
 
@@ -161,7 +179,8 @@ Once connected, ask your assistant things like:
 
 - Two auth paths are supported: **OAuth 2.1 sign-in** (for connector UIs) and a
   **bearer API key** (for API/SDK use). Both resolve to the same tenant-scoped
-  tools.
+  tools; what separates them is that a sign-in names a person and a key does
+  not, which the credit override reads and nothing else does.
 - The endpoint is stateless and does not open a server→client SSE stream (`GET`
   returns 405); it's a request/response tool server, which is all these tools need.
 - CORS is open so browser-based MCP clients can connect; tools always require a

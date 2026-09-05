@@ -164,6 +164,34 @@ describe("what the browser's own send posts", () => {
     expect(refusedOnCredit(faulty)).toBe(false);
     expect((faulty as { issues?: unknown[] }).issues).toHaveLength(1);
   });
+
+  it("keeps the gate the route echoed, so the figures belong to the sentence above them", async () => {
+    /* The refusal used to arrive as a sentence and nothing else, so every
+     * screen that itemises one went back to the read-only credit check for the
+     * limit, the exposure and the grounds — a second round trip, whose answer
+     * belonged to a later moment than the refusal it was drawn beneath. A
+     * person could be shown figures that did not add up to the refusal they
+     * were looking at. */
+    const inv = doc({ id: "browser-gate", number: "INV-B3" });
+    const gate = { decision: "refuse", allowed: false, overrode: false, creditLimitMinor: "200000" };
+
+    reply = { status: 409, payload: { error: "INV-B3 was not sent.", gate } };
+    const refused = await sendInvoice(inv, sender).catch((e: unknown) => e);
+    expect((refused as { gate?: typeof gate }).gate).toEqual(gate);
+
+    // And on the 403, where an override was tendered and did not hold: the
+    // credit grounds are what the person is still standing in front of.
+    reply = { status: 403, payload: { error: "Place and release credit holds.", gate } };
+    const denied = await sendInvoice(inv, sender, { creditOverrideReason: "I said so" })
+      .catch((e: unknown) => e);
+    expect((denied as { gate?: typeof gate }).gate).toEqual(gate);
+
+    // A refusal that is not about credit carries none, and the screen must be
+    // able to tell "nothing to itemise" from "not read".
+    reply = { status: 422, payload: { issues: [] } };
+    const faulty = await sendInvoice(inv, sender).catch((e: unknown) => e);
+    expect((faulty as { gate?: unknown }).gate ?? null).toBeNull();
+  });
 });
 
 /* ------------------------------------------------------------------ */
@@ -327,6 +355,24 @@ function doc(over: Partial<Invoice>): Invoice {
     updatedAt: "2026-03-01T00:00:00Z",
     ...over,
   };
+}
+
+/**
+ * The gate as a refusal carries it back, in the fields these tests read.
+ *
+ * Only those fields: a shape declaring more than it asserts would let the next
+ * person believe something nothing here has ever checked.
+ */
+interface Gate {
+  decision: string;
+  allowed: boolean;
+  overrode: boolean;
+  reasons: { code: string; blocking: boolean; message: string }[];
+  creditLimitMinor: string | null;
+  exposureMinor: string | null;
+  wouldBeMinor: string | null;
+  overByMinor: string | null;
+  overridePermission: string;
 }
 
 /** The document's own timeline, read back by type — the store returns rows in no order of its own. */
@@ -686,11 +732,65 @@ d("the credit gate at the door every send goes through", () => {
       }),
       { params: Promise.resolve({ id: draft.id }) },
     );
-    const body = (await res.json()) as { error?: string };
+    const body = (await res.json()) as { error?: string; gate?: Gate };
 
     expect(res.status).toBe(403);
     expect(body.error).toContain("Place and release credit holds");
+    /* The gate travels with the access refusal rather than being replaced by
+     * it, with the override out of it: the reason was tendered and it did not
+     * take, and a payload still claiming `overrode` would be reporting one that
+     * never happened. */
+    expect(body.gate!.allowed).toBe(false);
+    expect(body.gate!.overrode).toBe(false);
+    expect(body.gate!.overByMinor).toBe("10000");
     expect(await timelineOf(draft.id)).toEqual([]);
+  });
+
+  it("answers a credit refusal with the gate it was refused on, so no screen asks twice", async () => {
+    /* This route answered a refusal with `{ error }` alone, so every screen
+     * that itemises one went back to `GET /api/ledger/credit-control/invoice`
+     * for the limit, the exposure and the grounds. That is a second request for
+     * figures this one had in its hand — and its answer is a moment later than
+     * the sentence it is drawn beneath, so somebody could be shown a standing
+     * that does not add up to the refusal in front of them. */
+    const draft = doc({ id: "ar-route-gate", number: "INV-W9" });
+    await seedRecord("invoices", draft.id, draft, ENT);
+    as(NADIA);
+
+    const res = await sessionSend(
+      new Request(`http://localhost/api/invoices/${draft.id}/send`, { method: "POST" }),
+      { params: Promise.resolve({ id: draft.id }) },
+    );
+    const body = (await res.json()) as { error?: string; gate?: Gate };
+
+    expect(res.status).toBe(409);
+    // The sentence is still the refusal; the gate beside it is the standing the
+    // panel draws, and these are the four figures the argument is about.
+    expect(body.error).toContain("INV-W9 was not sent");
+    expect(body.gate!.decision).toBe("refuse");
+    expect(body.gate!.allowed).toBe(false);
+    expect(body.gate!.creditLimitMinor).toBe("200000");
+    expect(body.gate!.exposureMinor).toBe("105000");
+    expect(body.gate!.wouldBeMinor).toBe("210000");
+    expect(body.gate!.overByMinor).toBe("10000");
+    // Every ground separately, because "over the limit" and "never assessed"
+    // need opposite responses, and who may let it through.
+    expect(body.gate!.reasons.some((r) => r.blocking)).toBe(true);
+    expect(body.gate!.overridePermission).toBe("ar.credit_hold");
+
+    /* And only where credit is what stopped it. A cancelled document is not a
+     * credit decision, and a gate hung on that answer would be an argument
+     * about a customer attached to a refusal that is not about them. */
+    const abandoned = doc({ id: "ar-route-gate-cancelled", number: "INV-W10", lifecycleStatus: "CANCELLED" });
+    await seedRecord("invoices", abandoned.id, abandoned, ENT);
+
+    const other = await sessionSend(
+      new Request(`http://localhost/api/invoices/${abandoned.id}/send`, { method: "POST" }),
+      { params: Promise.resolve({ id: abandoned.id }) },
+    );
+
+    expect(other.status).toBe(422);
+    expect((await other.json() as { gate?: unknown }).gate).toBeUndefined();
   });
 
   it("still sends a document with no body at all, which is what a bulk send posts", async () => {

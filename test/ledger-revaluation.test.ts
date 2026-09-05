@@ -2,9 +2,10 @@ import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { PrismaClient } from "@prisma/client";
 import {
   setRate, ratesOnFile, revaluationPreview, runRevaluation, reverseRevaluation, classify,
+  rateToScaled, convert,
 } from "@/lib/server/ledger/revaluation";
 import { openBooks, openFiscalYear, UAE_CHART } from "@/lib/server/ledger/setup";
-import { post } from "@/lib/server/ledger/post";
+import { post, LedgerError } from "@/lib/server/ledger/post";
 import { trialBalance } from "@/lib/server/ledger/reports";
 
 const db = new PrismaClient();
@@ -488,5 +489,64 @@ d("a foreign-currency cheque, held and issued", () => {
       _sum: { functionalAmountMinor: true },
     });
     expect(aed._sum.functionalAmountMinor).toBe(4_000_000n); // 39,000.00 + 1,000.00
+  });
+});
+
+/**
+ * The rate arithmetic itself, which is now shared.
+ *
+ * `vat.ts` carried its own copy of this — the same 1e9 scale, the same half-up
+ * on the tenth decimal place — because these two functions were not exported.
+ * The copies agreed on the day the second was written, which is all two copies
+ * of a rounding rule ever promise, and what they round is not small: one turns
+ * the closing rate into the carrying amounts a revaluation posts, the other
+ * turns the Article 10 threshold into the figure that decides whether a
+ * business owes the FTA a voluntary disclosure. So they are one function each,
+ * and these are the properties both callers are entitled to rely on.
+ */
+describe("the scaled-integer rate arithmetic both the revaluation and the VAT return use", () => {
+  it("turns a rate the column can hold into an integer, exactly", () => {
+    expect(rateToScaled("3.6725")).toBe(3_672_500_000n);
+    expect(rateToScaled("1")).toBe(1_000_000_000n);
+    expect(rateToScaled(" 0.25 ")).toBe(250_000_000n);
+  });
+
+  it("rounds the tenth decimal place half up, which is where a Decimal(20,10) runs out", () => {
+    // The column holds ten places and the scale keeps nine, so the tenth is the
+    // one digit that has to be decided rather than dropped.
+    expect(rateToScaled("1.2345678914")).toBe(1_234_567_891n);
+    expect(rateToScaled("1.2345678915")).toBe(1_234_567_892n);
+    // Rounding up is what saves the smallest usable rate from vanishing.
+    expect(rateToScaled("0.0000000005")).toBe(1n);
+  });
+
+  it("refuses a rate it cannot apply rather than applying something else", () => {
+    // A rate that rounds away to nothing would erase the balance it converts,
+    // and a string that is not a number has no reading to guess at.
+    expect(() => rateToScaled("0.0000000004")).toThrow(LedgerError);
+    expect(() => rateToScaled("about three")).toThrow(LedgerError);
+    expect(() => rateToScaled("-3.6725")).toThrow(LedgerError);
+  });
+
+  it("applies a rate half up, in whole minor units", () => {
+    expect(convert(1_000_000n, rateToScaled("1.5"))).toBe(1_500_000n);
+    // Half a fil goes up, not away: 1 × 0.5 is 0.5 of a fil and comes back as 1.
+    expect(convert(1n, rateToScaled("0.5"))).toBe(1n);
+    expect(convert(1n, rateToScaled("0.4"))).toBe(0n);
+  });
+
+  it("rounds a credit the way it rounds the debit that mirrors it", () => {
+    /*
+     * The sign is carried around the rounding rather than through it. Adding
+     * half the scale and dividing rounds a positive amount half up, but BigInt
+     * division truncates towards zero, so the same expression left to itself
+     * rounds a negative amount the other way — and a revaluation whose debit
+     * and credit round differently posts an entry that does not balance.
+     */
+    const rate = rateToScaled("0.5");
+    for (const minor of [1n, 3n, 7n, 12_345n, 1_000_001n]) {
+      expect(convert(-minor, rate)).toBe(-convert(minor, rate));
+    }
+    expect(convert(-1n, rate)).toBe(-1n);
   });
 });

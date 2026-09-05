@@ -1,8 +1,6 @@
 import { json, handleError } from "@/lib/server/http";
 import { authenticateApiKey } from "@/lib/server/api-key";
-import { getRecord } from "@/lib/server/store";
 import { usageSummary } from "@/lib/server/billing";
-import type { Entity } from "@/lib/domain/types";
 
 export const runtime = "nodejs";
 
@@ -19,19 +17,20 @@ export const runtime = "nodejs";
  * of `/api/v1` already uses; the app's own route is left alone for the screen
  * it serves.
  *
- * The entity is looked up before the count, which the meter itself does not do:
- * `usageSummary` counts rows against an id and an id nobody recognises has no
- * rows, so an entity from another workspace or a typo would come back as a
- * confident `"used": 0`. A client cannot tell that from a quiet month.
+ * The entity is confirmed to be this workspace's before the count means
+ * anything: `usageSummary` counts rows against an id, and an id nobody
+ * recognises has no rows, so an entity from another workspace or a typo would
+ * otherwise come back as a confident `"used": 0` that a client cannot tell from
+ * a quiet month. That check was here, on the one route that thought to make it,
+ * while the app's own route and the MCP tool answered nought; it belongs to the
+ * meter now, which is why nothing below looks the entity up and an unknown one
+ * still leaves here as a 404.
  */
 export async function GET(req: Request) {
   try {
     const { orgId } = await authenticateApiKey(req);
     const entityId = new URL(req.url).searchParams.get("entityId");
     if (!entityId) return json({ error: "entityId is required" }, 400);
-
-    const entity = await getRecord<Entity>(orgId, "entities", entityId);
-    if (!entity) return json({ error: "Entity not found" }, 404);
 
     return json(await usageSummary(orgId, entityId));
   } catch (e) {

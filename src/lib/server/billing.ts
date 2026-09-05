@@ -1,5 +1,7 @@
 import { prisma } from "./prisma";
+import { getRecord } from "./store";
 import { includedFor, isPlanCode, type PlanCode } from "@/lib/domain/billing";
+import type { Entity } from "@/lib/domain/types";
 
 /**
  * Server-side billing meter. Usage is a COUNT over UsageEvent rows (one per
@@ -59,9 +61,40 @@ export async function effectiveAllowance(orgId: string): Promise<{ plan: PlanCod
   return { plan, included: override ?? includedFor(plan), override };
 }
 
+/**
+ * An entityId this workspace does not have — a typo, or one belonging to
+ * somebody else's. It carries a status, which is how `handleError` answers 404
+ * on both usage routes without either of them knowing about this class; the MCP
+ * tool reports the message.
+ */
+export class UnknownEntityError extends Error {
+  status = 404;
+  constructor(message = "Entity not found") {
+    super(message);
+    this.name = "UnknownEntityError";
+  }
+}
+
+/**
+ * The meter for one entity, checked to be this workspace's before the answer
+ * counts as one.
+ *
+ * The count is a `where` over UsageEvent, and an entityId nobody here
+ * recognises simply matches no rows — so without this the reply to a foreign or
+ * mistyped id was a confident `used: 0` against the caller's own allowance,
+ * which reads as a fact about their billing and is nothing of the kind. The
+ * check belongs here rather than at each door: `/api/v1/usage` had it, the
+ * app's own route and the MCP `get_usage` tool did not, and a control that
+ * three callers each have to remember is a control two of them will forget.
+ */
 export async function usageSummary(orgId: string, entityId: string): Promise<UsageSummary> {
   const year = currentBillingYear();
-  const [used, alw] = await Promise.all([usageFor(orgId, entityId, year), effectiveAllowance(orgId)]);
+  const [entity, used, alw] = await Promise.all([
+    getRecord<Entity>(orgId, "entities", entityId),
+    usageFor(orgId, entityId, year),
+    effectiveAllowance(orgId),
+  ]);
+  if (!entity) throw new UnknownEntityError();
   const { plan, included } = alw;
   return {
     entityId,

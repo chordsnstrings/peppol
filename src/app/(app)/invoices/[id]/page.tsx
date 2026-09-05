@@ -43,7 +43,6 @@ import { useRecord, useCollection } from "@/lib/db/hooks";
 import { touch } from "@/lib/db/database";
 import { cancelInvoice, deleteInvoice, sendInvoice } from "@/lib/db/repo";
 import { useLedgerQuery } from "@/components/ledger/use-ledger";
-import { fmtMinor } from "@/lib/ledger/format";
 import { useGatewayMode } from "@/lib/gateway/mode";
 import {
   SIMULATED_LABEL,
@@ -70,50 +69,16 @@ import { Skeleton } from "@/components/ui/feedback";
 import { EmptyState } from "@/components/ui/empty-state";
 import { InvoiceStatus } from "@/components/invoice/status";
 import { InvoicePreview } from "@/components/invoice/invoice-preview";
+import {
+  CreditRefusalPanel,
+  type CreditGate,
+  type CreditRefusal,
+} from "@/components/invoice/credit-refusal";
 import { ConfirmDialog, Modal } from "@/components/ui/modal";
 import { Dropdown, DropdownItem, DropdownSeparator, DropdownTrigger } from "@/components/ui/dropdown";
 import { toast } from "sonner";
 
 /* ------------------------------------------------------------ credit gate */
-
-/**
- * What the finalisation gate answers with.
- *
- * Only the fields this screen actually renders are named. A client type that
- * declares more than it shows invites the next person to trust a field nothing
- * has ever displayed. Every amount is a string of minor units in the book's own
- * currency — the one a credit limit is held in, which is not necessarily the
- * currency this invoice was raised in.
- */
-interface CreditGate {
-  decision: "allow" | "review" | "refuse" | "unknown";
-  allowed: boolean;
-  overrode: boolean;
-  headline: string;
-  reasons: { code: string; blocking: boolean; message: string }[];
-  currency: string;
-  additionalMinor: string;
-  exposureMinor: string | null;
-  wouldBeMinor: string | null;
-  creditLimitMinor: string | null;
-  limitSet: boolean;
-  limitEffectiveFrom: string | null;
-  headroomMinor: string | null;
-  overByMinor: string | null;
-  caveat: string | null;
-}
-
-const GATE_TONE = { allow: "success", review: "warning", refuse: "error", unknown: "neutral" } as const;
-const GATE_WORD = {
-  allow: "Within limit",
-  review: "Somebody should look",
-  refuse: "Stop",
-  unknown: "Not checked",
-} as const;
-
-/** Money in the book's currency, in the same shape the ledger screens write it. */
-const gateMoney = (v: string | null, currency: string) =>
-  v === null ? "—" : `${currency} ${fmtMinor(v, currency, { zero: "zero" })}`;
 
 /**
  * Finalise the draft through the credit gate: DRAFT → READY, or a refusal.
@@ -234,6 +199,19 @@ export default function InvoiceDetailPage() {
   /* The last word on credit: what finalising actually answered, falling back to
    * what the advisory read said while the draft is still open. */
   const standing = gate ?? gateAdvice.data?.gate ?? null;
+
+  /* This document in the shape the shared refusal panel takes — the same panel
+   * the invoice list, the editor, the fix-it queue and the recurring run all
+   * draw. What the shape adds to a gate is how the document is spelled and what
+   * the customer is called, which is what a batch of twenty needs in order to
+   * say which three of them stopped. */
+  const asRefusal = (against: CreditGate | null, error: string | null): CreditRefusal => ({
+    invoiceId: invoice.id,
+    number: invoice.number || "This draft",
+    customerName: invoice.buyer.nameEn || "the customer",
+    error,
+    gate: against,
+  });
 
   /**
    * Finalise the draft, through the credit gate.
@@ -658,9 +636,9 @@ export default function InvoiceDetailPage() {
                     check runs again when the document is finalised, and it is that one that decides.
                   </p>
                 )}
-                <CreditPanel
-                  gate={standing}
-                  error={gateError}
+                <CreditRefusalPanel
+                  refusal={asRefusal(standing, gateError)}
+                  verb="finalise"
                   override={
                     standing && !standing.allowed
                       ? {
@@ -907,9 +885,9 @@ export default function InvoiceDetailPage() {
               another screen to find out what happened. */}
           {(gateError || (gate && !gate.allowed)) && (
             <div className="mt-4 rounded-lg border border-border p-3">
-              <CreditPanel
-                gate={gate}
-                error={gateError}
+              <CreditRefusalPanel
+                refusal={asRefusal(gate, gateError)}
+                verb="finalise"
                 override={
                   gate && !gate.allowed
                     ? {
@@ -987,157 +965,6 @@ export default function InvoiceDetailPage() {
         confirmLabel="Delete"
         tone="destructive"
       />
-    </div>
-  );
-}
-
-/**
- * What the credit gate said, with the figures in it.
- *
- * A refusal that says only "refused" sends the salesperson to accounts and
- * accounts back to the salesperson, and the second time that happens somebody
- * raises the invoice somewhere this product cannot see. So the three numbers
- * the argument is actually about are here — what the customer may owe, what
- * they carry now, and where this document would take them — and each ground is
- * listed separately, because "eight hundred over the limit" and "nobody has
- * ever assessed this account" need opposite responses and a single collapsed
- * verdict cannot tell them apart.
- *
- * Every figure is in the book's own currency, which is the currency a credit
- * limit is held in and not necessarily the one this invoice was raised in. The
- * currency code is printed beside each so the two are never confused.
- */
-function CreditPanel({
-  gate,
-  error,
-  override,
-}: {
-  gate: CreditGate | null;
-  /** A sentence from the gate or the route, where one came back. */
-  error: string | null;
-  /** The override controls, offered only where a refusal can be overridden. */
-  override?: {
-    reason: string;
-    setReason: (v: string) => void;
-    onConfirm: () => void;
-    busy: boolean;
-  };
-}) {
-  if (!gate && !error) return null;
-  const cur = gate?.currency ?? BOOK_CURRENCY;
-  /* Figures are shown only where the check actually ran. An unresolved customer
-   * or an entity whose books are not open produces no exposure and no limit,
-   * and a row of dashes reads like "nil" rather than "not asked". */
-  const measured = gate !== null && gate.decision !== "unknown";
-
-  return (
-    <div className="space-y-3">
-      {gate && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={GATE_TONE[gate.decision]} size="sm">
-            {GATE_WORD[gate.decision]}
-          </Badge>
-          {gate.overrode && (
-            <Badge tone="warning" size="sm">
-              Overridden, on the record
-            </Badge>
-          )}
-        </div>
-      )}
-
-      {measured && gate && (
-        <dl className="space-y-1.5 text-sm">
-          <FigureRow
-            label="Credit limit"
-            value={gate.limitSet ? gateMoney(gate.creditLimitMinor, cur) : "Never assessed"}
-            hint={gate.limitSet && gate.limitEffectiveFrom ? `in force from ${gate.limitEffectiveFrom}` : undefined}
-          />
-          <FigureRow label="Owed now" value={gateMoney(gate.exposureMinor, cur)} hint="ledger, plus orders taken and not yet billed" />
-          <FigureRow label="This document" value={gateMoney(gate.additionalMinor, cur)} />
-          <FigureRow label="Would be owed" value={gateMoney(gate.wouldBeMinor, cur)} />
-          {gate.overByMinor && gate.overByMinor !== "0" ? (
-            <FigureRow label="Over the limit by" value={gateMoney(gate.overByMinor, cur)} tone="bad" />
-          ) : (
-            <FigureRow label="Left after this" value={gateMoney(gate.headroomMinor, cur)} />
-          )}
-        </dl>
-      )}
-
-      {gate && gate.reasons.length === 0 && <p className="text-xs text-muted-foreground">{gate.headline}</p>}
-
-      {gate && gate.reasons.length > 0 && (
-        <ul className="space-y-2">
-          {gate.reasons.map((r) => (
-            <li key={r.code} className="text-xs text-muted-foreground">
-              <Badge tone={r.blocking ? "error" : "warning"} size="sm" className="me-1.5 align-middle">
-                {r.blocking ? "stops it" : "worth knowing"}
-              </Badge>
-              {r.message}
-            </li>
-          ))}
-        </ul>
-      )}
-
-      {gate?.caveat && <p className="text-xs text-muted-foreground">{gate.caveat}</p>}
-      {/* Shown unless it is the headline again. A refusal answers with the
-          gate's own sentence, which the grounds above already carry; anything
-          else — a permission the person does not hold, a request that never
-          arrived — is news and has to be said. */}
-      {error && error !== gate?.headline && <p className="text-xs text-destructive">{error}</p>}
-
-      {override && (
-        <div className="space-y-2 rounded-lg border border-destructive/25 bg-destructive/[0.06] p-3">
-          <p className="flex items-center gap-1.5 text-xs font-semibold text-destructive">
-            <ShieldAlert className="size-3.5" /> Finalise anyway
-          </p>
-          <p className="text-xs text-muted-foreground">
-            An override is allowed and is never silent: the reason, the limit, what the customer already carries
-            and the grounds above all go onto this invoice&rsquo;s timeline. It needs the grant that places and
-            releases credit holds, which is deliberately not the grant that raises an invoice — so whoever raised
-            this one cannot clear their own refusal.
-          </p>
-          <textarea
-            className="w-full rounded-lg border border-input bg-background p-2 text-sm"
-            rows={2}
-            value={override.reason}
-            onChange={(e) => override.setReason(e.target.value)}
-            placeholder="Cash on delivery agreed with the customer"
-            aria-label="Why this credit refusal is being overridden"
-          />
-          <Button
-            size="sm"
-            variant="destructive"
-            icon={<ShieldAlert />}
-            loading={override.busy}
-            disabled={!override.reason.trim()}
-            onClick={override.onConfirm}
-          >
-            Override &amp; finalise
-          </Button>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function FigureRow({
-  label,
-  value,
-  hint,
-  tone,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-  tone?: "bad";
-}) {
-  return (
-    <div className="flex items-baseline justify-between gap-3">
-      <dt className="text-muted-foreground">
-        {label}
-        {hint && <span className="block text-[11px] opacity-80">{hint}</span>}
-      </dt>
-      <dd className={cn("font-medium tnum", tone === "bad" && "text-destructive")}>{value}</dd>
     </div>
   );
 }
