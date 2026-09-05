@@ -49,7 +49,22 @@ const CLIENT_LIFECYCLE = new Set(["DRAFT", "CANCELLED"]);
  */
 const CLIENT_BUYER_ACTIONS = new Set(["NONE", "ACKNOWLEDGED", "EXPORTED", "DISPUTED"]);
 
-function sanitizeRecord(store: string, body: Record<string, unknown>, prev: Record<string, unknown> | null): Record<string, unknown> {
+function sanitizeRecord(
+  store: string,
+  body: Record<string, unknown>,
+  prev: Record<string, unknown> | null,
+  /**
+   * Where a pinned field is reported back to the caller.
+   *
+   * Pinning silently is right for the editor, which posts the whole document
+   * and would lose the lines somebody just typed if the save were refused — but
+   * it is wrong for the caller who asked for the transition on purpose and was
+   * answered 200. Both hold: the document is saved, and what was declined is
+   * said, so a client can tell "finalised" from "saved, still a draft" without
+   * having to compare what it sent against what came back.
+   */
+  declined: string[],
+): Record<string, unknown> {
   const clean = { ...body };
   delete clean.orgId; // always re-stamped from the session
 
@@ -118,8 +133,19 @@ function sanitizeRecord(store: string, body: Record<string, unknown>, prev: Reco
     const asked = String(clean.lifecycleStatus);
     if (prevLc && SERVER_LIFECYCLE.has(prevLc)) {
       clean.lifecycleStatus = prev!.lifecycleStatus;
+      if (asked !== prevLc) {
+        declined.push(
+          `${asked} was not written: ${prevLc} is set by the send pipeline and the document stays there.`,
+        );
+      }
     } else if (asked !== prevLc && !CLIENT_LIFECYCLE.has(asked)) {
       clean.lifecycleStatus = prevLc ?? "DRAFT";
+      declined.push(
+        asked === "READY"
+          ? "READY was not written: finalising checks the customer's credit, so it is done by " +
+            "POST /api/ledger/credit-control/invoice and not by saving the document. Everything else on this save was kept."
+          : `${asked} was not written: it is a state the server sets, not one a saved document can ask for.`,
+      );
     }
   }
   return clean;
@@ -196,7 +222,8 @@ export async function POST(req: Request, ctx: { params: Promise<{ store: string 
       );
     }
 
-    const clean = sanitizeRecord(store, body, prev);
+    const declined: string[] = [];
+    const clean = sanitizeRecord(store, body, prev, declined);
     const entityId = (clean.entityId as string | undefined) ?? null;
     const invoiceId = (clean.invoiceId as string | undefined) ?? null;
     const data = JSON.stringify({ ...clean, orgId });
@@ -206,7 +233,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ store: string 
       create: { id, orgId, store, entityId, invoiceId, data },
       update: { data, entityId, invoiceId },
     });
-    return json({ item: JSON.parse(saved.data) });
+    /* `declined` is omitted when there is nothing to say, so the ordinary save
+     * answers exactly as it always did and only a caller who asked for
+     * something it does not own gets told about it. */
+    const item = JSON.parse(saved.data);
+    return json(declined.length ? { item, declined } : { item });
   } catch (e) {
     return handleError(e);
   }

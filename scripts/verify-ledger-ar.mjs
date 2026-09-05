@@ -55,8 +55,37 @@ console.log('\nPOSTING RULES');
 r = await call('POST', '/api/ledger/ar/post', { invoiceId: invId });
 check('a draft invoice is refused', r.status === 422 && /draft/i.test(r.body?.error ?? ''), r.body?.error?.slice(0, 70));
 
+/*
+ * Finalising is a transition the document store no longer accepts.
+ *
+ * It used to: this harness wrote `lifecycleStatus: 'READY'` straight through
+ * `POST /api/store/invoices`, which is exactly the door the credit gate was
+ * being fitted to. A gate the client is trusted to consult before doing the
+ * thing anyway is a suggestion, so the draft becomes READY on the far side of
+ * the check and nowhere else — and this suite has to walk through the door
+ * like everybody else, or it would be proving a path no user has.
+ */
 r = await call('POST', '/api/store/invoices', { ...invoice, lifecycleStatus: 'READY' });
-check('invoice finalised', r.status === 200);
+check(
+  'the document store keeps the save and declines the transition',
+  r.status === 200 && r.body?.item?.lifecycleStatus === 'DRAFT',
+  `HTTP ${r.status} ${r.body?.item?.lifecycleStatus}`,
+);
+check(
+  'and says so, rather than answering 200 for something it did not do',
+  Array.isArray(r.body?.declined) && /credit-control\/invoice/.test(r.body.declined.join(' ')),
+  JSON.stringify(r.body?.declined ?? null).slice(0, 100),
+);
+
+r = await call('POST', '/api/ledger/ar/post', { invoiceId: invId });
+check('and the invoice is still a draft afterwards', r.status === 422 && /draft/i.test(r.body?.error ?? ''), `HTTP ${r.status}`);
+
+r = await call('POST', '/api/ledger/credit-control/invoice', { invoiceId: invId });
+check('invoice finalised through the credit gate', r.status === 200 && r.body?.invoice?.lifecycleStatus === 'READY', `HTTP ${r.status} ${JSON.stringify(r.body).slice(0, 90)}`);
+check('and the gate said what it checked', r.body?.gate !== undefined, JSON.stringify(r.body?.gate ?? null).slice(0, 90));
+
+r = await call('POST', '/api/ledger/credit-control/invoice', { invoiceId: invId });
+check('finalising twice finds the work done rather than refusing', r.status === 200 && r.body?.alreadyFinalised === true, `HTTP ${r.status}`);
 
 r = await call('POST', '/api/ledger/ar/post', { invoiceId: invId });
 check('invoice posts to the ledger', r.status === 200 && r.body?.alreadyPosted === false, r.body?.reference ?? JSON.stringify(r.body).slice(0, 90));
