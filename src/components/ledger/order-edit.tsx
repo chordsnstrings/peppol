@@ -22,8 +22,10 @@ import { TAX_PROFILE_LIST } from "@/lib/domain/tax";
  *                            variation of anything.
  *   accepted, part_invoiced — a variation, and a real one: the customer may
  *                            change what they asked for. But no line may be
- *                            cut below what has already been invoiced, because
- *                            that figure is a tax invoice somebody is holding.
+ *                            cut below what has already happened to it: an
+ *                            invoiced quantity is a tax invoice somebody is
+ *                            holding, and a delivered one is a lorry that has
+ *                            been.
  *   invoiced, declined,
  *   expired, cancelled     — not at all. The whole value of a finished or
  *                            refused document is that it still says what it
@@ -33,13 +35,21 @@ import { TAX_PROFILE_LIST } from "@/lib/domain/tax";
  * authority: this refuses early so the reader is told which line is wrong and
  * why before a round trip, not so the server can stop checking.
  *
- * One thing this editor deliberately does not claim to protect is a delivery.
- * `updateOrder` compares a new quantity against `invoicedMilli` only, so a line
- * can still be cut below what has already left the warehouse on a delivery
- * note; the note would then quote a quantity its order no longer carries.
- * Saying so in the interface would need the delivered quantity, which the order
- * detail does not carry, and a reassurance drawn from nothing is worse than
- * silence.
+ * The two floors move independently — goods go out before they are billed on a
+ * distribution business, and a deposit is invoiced before anything ships on a
+ * construction one — so the binding floor is the greater of the two, and every
+ * refusal here names which of them it is: an invoice is credited and goods are
+ * returned, and somebody told only about the invoice will credit it and find
+ * the stock still out.
+ *
+ * This paragraph used to say the opposite — that the editor did not claim to
+ * protect a delivery, because `updateOrder` compared a new quantity against
+ * `invoicedMilli` alone and the order detail carried nothing else to refuse on.
+ * Both halves have moved since: the subledger refuses below the delivered
+ * quantity too, and `orderDetail` sends `deliveredMilli` down with each line
+ * for exactly this. A browser still refusing on the invoiced figure alone would
+ * be inviting somebody to type a quantity the server is certain to reject,
+ * which is the one thing this editor exists to prevent.
  */
 
 /* ------------------------------------------------------------------ numbers */
@@ -112,6 +122,8 @@ export interface EditableLine {
   discountBps: number;
   taxCode: string;
   invoicedMilli: string;
+  /** What has left the warehouse on a delivery note that was not cancelled. */
+  deliveredMilli: string;
 }
 
 export interface EditableOrder {
@@ -149,6 +161,36 @@ export function whyNotEditable(order: { number: string; status: string }): strin
   return `${order.number} cannot be changed: ${CLOSED[order.status] ?? "it is finished"}.`;
 }
 
+/**
+ * How far down a line may be cut, and which of the two facts decides it.
+ *
+ * `floorOf` in sales-orders.ts, drawing the same conclusion from the same two
+ * figures so the browser refuses the cut the subledger would refuse and in the
+ * subledger's own words. Both quantities put a floor under the line on their
+ * own, so the binding one is simply the larger — and where both are non-nil the
+ * sentence names both, because somebody told only that goods have gone will
+ * credit nothing, and somebody told only that an invoice exists will credit it
+ * and find the stock still out.
+ */
+export function floorOf(invoicedMilli: bigint, deliveredMilli: bigint) {
+  const delivered = deliveredMilli > invoicedMilli;
+  return {
+    milli: delivered ? deliveredMilli : invoicedMilli,
+    /** The one word for it, where a label has room for a word and not a sentence. */
+    binding: delivered ? "delivered" : "invoiced",
+    said:
+      invoicedMilli > 0n && deliveredMilli > 0n
+        ? `has been invoiced for ${fromMilli(invoicedMilli)} and has had ${fromMilli(deliveredMilli)} delivered, and the ` +
+          `${delivered ? "delivered" : "invoiced"} quantity is the binding one`
+        : delivered
+          ? `has already had ${fromMilli(deliveredMilli)} delivered`
+          : `has already been invoiced for ${fromMilli(invoicedMilli)}`,
+    remedy: delivered
+      ? "Take the goods back on a return note first"
+      : "Raise a credit note for the difference first",
+  };
+}
+
 /* ------------------------------------------------------------------ editing */
 
 interface DraftLine {
@@ -164,6 +206,8 @@ interface DraftLine {
   account: string;
   /** What has already been billed on this line. A floor, not a suggestion. */
   invoicedMilli: string;
+  /** What has already gone out on it. The other floor, and often the higher one. */
+  deliveredMilli: string;
 }
 
 const toDraft = (l: EditableLine, currency: string): DraftLine => ({
@@ -180,6 +224,7 @@ const toDraft = (l: EditableLine, currency: string): DraftLine => ({
   taxCode: l.taxCode,
   account: l.accountCode ?? "",
   invoicedMilli: l.invoicedMilli,
+  deliveredMilli: l.deliveredMilli,
 });
 
 const emptyLine = (): DraftLine => ({
@@ -192,6 +237,7 @@ const emptyLine = (): DraftLine => ({
   taxCode: "STANDARD_5",
   account: "",
   invoicedMilli: "0",
+  deliveredMilli: "0",
 });
 
 export function OrderEditor({ order, busy, onCancel, onSave }: {
@@ -220,14 +266,16 @@ export function OrderEditor({ order, busy, onCancel, onSave }: {
     const price = parseAmount(l.price, order.currency);
     const discount = toBps(l.discount);
     const invoiced = BigInt(l.invoicedMilli);
+    const delivered = BigInt(l.deliveredMilli);
+    const floor = floorOf(invoiced, delivered);
     const fault =
       !l.description.trim() ? "needs a description — a customer cannot agree to a line nobody can read"
       : qty === null || qty <= 0n ? "needs a quantity, to three decimal places at most"
-      : qty < invoiced ? `has been invoiced for ${fromMilli(invoiced)}, so it cannot be cut to ${fromMilli(qty)}`
+      : qty < floor.milli ? `${floor.said}, so it cannot be cut to ${fromMilli(qty)}. ${floor.remedy}`
       : price === null || price < 0n ? "needs a unit price"
       : discount === null || discount > 10_000 ? "is discounted by more than the whole of the line"
       : null;
-    return { line: l, qty, price, discount, invoiced, fault };
+    return { line: l, qty, price, discount, invoiced, delivered, floor, fault };
   });
 
   const netMinor = parsed.reduce(
@@ -278,9 +326,12 @@ export function OrderEditor({ order, busy, onCancel, onSave }: {
         {varied ? (
           <>
             {order.number} has been agreed, so this is a variation rather than a correction, and it is recorded on the
-            document the customer will be held to. A line already invoiced cannot be taken off and cannot be cut below
-            what was billed &mdash; that figure is a tax invoice somebody is holding, and an order that disagreed with
-            it would be billing for goods it says were never ordered.
+            document the customer will be held to. A line cannot be taken off, or cut below what has already been
+            invoiced or delivered on it, whichever of those is the greater &mdash; an invoiced quantity is a tax
+            invoice somebody is holding, and an order that disagreed with it would be billing for goods it says were
+            never ordered; a delivered quantity is a lorry that has been, and a delivery note quoting a quantity its
+            own order no longer carries is what a customer queries at the gate. Credit the invoice, or take the goods
+            back on a return note, and the floor moves with it.
           </>
         ) : (
           <>
@@ -331,15 +382,24 @@ export function OrderEditor({ order, busy, onCancel, onSave }: {
               <th style={{ width: "9rem" }}>Tax</th>
               <th style={{ width: "6rem" }}>Account</th>
               <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Net</th>
+              {/* The two figures a line cannot be cut below, both shown rather
+                  than only the greater: which of them is binding is the whole
+                  difference between crediting an invoice and taking goods back. */}
+              <th className="sw-num" style={{ width: "5.5rem" }} title="Despatched on a delivery note that has not been cancelled">
+                Delivered
+              </th>
               <th className="sw-num" style={{ width: "5.5rem" }}>Invoiced</th>
               <th style={{ width: "5rem" }}><span className="sr-only">Remove</span></th>
             </tr>
           </thead>
           <tbody>
             {parsed.map((r, i) => {
-              const billed = r.invoiced > 0n;
-              const cannotRemove = billed
-                ? `Line ${r.line.lineNo} has been invoiced for ${fromMilli(r.invoiced)}, so it cannot be taken off the order. Credit the invoice first.`
+              // Taking a line off is cutting it to nothing, so it is refused on
+              // the same floor as a cut and in the same words — and by either
+              // figure on its own, since the greater of the two is what has to
+              // be nil for the line to be droppable at all.
+              const cannotRemove = r.floor.milli > 0n
+                ? `Line ${r.line.lineNo} ${r.floor.said}, so it cannot be taken off the order. ${r.floor.remedy}, or leave the line where it is.`
                 : undefined;
               return (
                 <tr key={r.line.id ?? `new-${i}`} data-testid={`edit-line-${i}`}>
@@ -365,14 +425,16 @@ export function OrderEditor({ order, busy, onCancel, onSave }: {
                   </td>
                   <td>
                     <input
-                      className={`sw-cell sw-cell-num ${r.qty === null || r.qty <= 0n || r.qty < r.invoiced ? "sw-cell-invalid" : ""}`}
+                      className={`sw-cell sw-cell-num ${r.qty === null || r.qty <= 0n || r.qty < r.floor.milli ? "sw-cell-invalid" : ""}`}
                       inputMode="decimal"
                       value={r.line.qty}
                       aria-label={
                         `Quantity of line ${r.line.lineNo ?? i + 1}` +
-                        (billed ? `, at least ${fromMilli(r.invoiced)} already invoiced` : "")
+                        (r.floor.milli > 0n
+                          ? `, at least ${fromMilli(r.floor.milli)} already ${r.floor.binding}`
+                          : "")
                       }
-                      aria-invalid={r.qty === null || r.qty <= 0n || r.qty < r.invoiced || undefined}
+                      aria-invalid={r.qty === null || r.qty <= 0n || r.qty < r.floor.milli || undefined}
                       onChange={(e) => setLine(i, "qty", e.target.value)}
                     />
                   </td>
@@ -424,7 +486,10 @@ export function OrderEditor({ order, busy, onCancel, onSave }: {
                     />
                   </td>
                   <td className="sw-num" style={{ padding: "0 0.625rem" }}>
-                    {billed ? fromMilli(r.invoiced) : <span className="sw-zero">–</span>}
+                    {r.delivered > 0n ? fromMilli(r.delivered) : <span className="sw-zero">–</span>}
+                  </td>
+                  <td className="sw-num" style={{ padding: "0 0.625rem" }}>
+                    {r.invoiced > 0n ? fromMilli(r.invoiced) : <span className="sw-zero">–</span>}
                   </td>
                   <td style={{ padding: "0 0.625rem" }}>
                     <button
@@ -451,7 +516,7 @@ export function OrderEditor({ order, busy, onCancel, onSave }: {
               <td className="sw-num" data-testid="edit-net">
                 <Figure minor={netMinor} currency={order.currency} zero="zero" colour={false} />
               </td>
-              <td colSpan={2} />
+              <td colSpan={3} />
             </tr>
           </tfoot>
         </table>

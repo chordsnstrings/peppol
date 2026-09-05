@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { PrismaClient } from "@prisma/client";
+import { readFileSync } from "node:fs";
 import { post, reverse } from "@/lib/server/ledger/post";
 import { profitAndLoss } from "@/lib/server/ledger/statements";
 import { openBooks, openFiscalYear } from "@/lib/server/ledger/setup";
@@ -561,5 +562,48 @@ d("projects and job costing", () => {
   it("does not hand one entity another's budget history", async () => {
     await expect(budgetHistory({ orgId: ORG, entityId: "t-ent-proj-other", code: "SITE_B" }))
       .rejects.toThrow(/no project SITE_B/i);
+  });
+});
+
+/*
+ * What the revision panel says about the history behind it.
+ *
+ * Read as source rather than rendered, the way the other screen rules are: a
+ * screenshot would tell you the paragraph changed, not which sentence stopped
+ * being true. This one had stopped. The panel was written when a project row
+ * carried one budget and nothing else, so it said in as many words that the
+ * figure it replaces "is no longer held anywhere" — and it kept saying it
+ * directly above the table that now lists every revision, written in the same
+ * transaction as the change. A denial printed over the thing it denies is worse
+ * than no note at all: it teaches somebody to keep the record in a spreadsheet
+ * beside the ledger, which is the habit the table exists to end.
+ */
+describe("the budget panel describes the history the register now keeps", () => {
+  const panel = readFileSync("src/components/ledger/project-budget.tsx", "utf8");
+  const screen = readFileSync("src/app/(app)/accounting/projects/page.tsx", "utf8");
+
+  it("does not deny a revision history that is written with the change", () => {
+    expect(panel).toContain("budget-history-note");
+    expect(panel).not.toMatch(/no revision history/i);
+    expect(panel).not.toMatch(/no longer held anywhere/i);
+    expect(panel).not.toMatch(/no history table/i);
+    // What it says instead is what `updateProject` actually records, and when.
+    expect(panel).toMatch(/writes a revision in the same breath as the change/i);
+    expect(panel).toMatch(/who moved it/i);
+  });
+
+  it("keeps the one caveat about that history that is true and unwelcome", () => {
+    // The register's own words: an empty list is not proof that the figure has
+    // never moved, because a revision made before the table existed overwrote a
+    // column and left nothing behind.
+    expect(panel).toMatch(/an empty list means no revision was recorded/i);
+  });
+
+  it("asks for the reason on the screen rather than letting the database refuse it", () => {
+    // The reason is required by `updateProject` and by a CHECK under it, so a
+    // form that let somebody type nothing would spend a round trip to say so.
+    expect(screen).toContain("budget-reason");
+    expect(screen).toMatch(/reason\.trim\(\)/);
+    expect(screen).toContain("budget-reason-missing");
   });
 });

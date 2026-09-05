@@ -50,6 +50,59 @@ Most connector UIs need only the endpoint URL; they handle the rest.
 
 Amounts are integer **minor units** (fils; 1 AED = 100).
 
+The tools run the same server logic as the REST API, which means the same
+refusals. Three of them account for nearly every failed send, and an assistant
+that knows about them beforehand can fill the payload in properly rather than
+discovering it a call later:
+
+- **The buyer needs an address, with a country.** BR-08/BR-10 make the group
+  mandatory and Article 59(1)(b)-(c) of the Executive Regulation wants it on the
+  face of the document. Without one, `create_invoice` still records the draft
+  and the send is refused (`AE-0204`).
+- **An invoice in any currency but AED needs `fx`.** Article 69 of Federal
+  Decree-Law 8/2017 requires the tax to be stated in dirhams and Article
+  59(1)(k) requires the rate and the converted figure on the invoice. Pass
+  `fx: { rateToAED: "3.6725", source: "CBUAE", rateDate: "2026-03-01" }`;
+  `source` is recorded as a manual rate unless you say it came from the CBUAE,
+  because nothing here can check that claim. A document that charges no tax has
+  nothing to convert and sends without it.
+- **The customer's credit limit can stop the sale.** Sending a draft finalises
+  it, and that is where the limit is checked, so `send_invoice` can come back
+  with the limit, what the customer already carries and where this document
+  would take them. See below.
+
+`create_invoice` and `send_invoice` both answer with `simulated`. Where it is
+true, this deployment's gateway driver wrote the acceptance itself: nothing
+reached the Peppol network and nothing was reported to the FTA. Say so when
+reporting the outcome to the person — it is the difference between an invoice
+that was filed and a rehearsal of one.
+
+## Credit refusals and the override
+
+Both sending tools take a `creditOverrideReason`: the words the business agreed
+the sale in, recorded on the invoice's timeline with the limit, the exposure and
+the grounds beside them.
+
+It is not taken on the caller's word. Letting a refused sale through is the same
+power as releasing a credit hold — `ar.credit_hold`, deliberately not the grant
+that raises an invoice, so whoever raised the document cannot clear their own
+refusal — and it is checked against the person who holds it, not against the
+connection.
+
+**As things stand, no override sent through a tool is accepted.** This endpoint
+hands each tool the tenant it is acting for and not the person behind the token,
+so every tool call reaches the credit gate naming nobody, and an override nobody
+can be held to is refused:
+
+> An override has to be somebody's. This request authenticated a workspace
+> rather than a person, so there is nobody to hold "ar.credit_hold".
+
+The credit grounds and the figures come back with it, because the reason the
+sale was stopped is the customer and not the sign-in. So the way past a refusal
+today is a person: somebody holding `ar.credit_hold` releases the account or
+raises the limit in **Accounting → Credit control**, or finalises that one
+invoice over the refusal from the invoice screen. Then the tool sends it.
+
 ## Connect from each client
 
 ### Claude (API — Messages `mcp_servers`)

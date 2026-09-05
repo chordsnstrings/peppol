@@ -26,10 +26,16 @@ vi.mock("@/lib/server/org-status", async (importOriginal) => {
 });
 
 import { POST as storePost } from "@/app/api/store/[store]/route";
+import { POST as sessionSend } from "@/app/api/invoices/[id]/send/route";
+import { POST as apiSend } from "@/app/api/v1/invoices/[id]/send/route";
+import { POST as cronSweep } from "@/app/api/cron/tenant-work/route";
+import { MCP_TOOL_BY_NAME } from "@/lib/mcp/tools";
+import { createApiKey } from "@/lib/server/api-key";
 import { runSendPipeline } from "@/lib/server/send";
 import { openBooks, openFiscalYear } from "@/lib/server/ledger/setup";
 import { createCounterparty } from "@/lib/server/ledger/counterparties";
-import { setCreditLimit } from "@/lib/server/ledger/credit-control";
+import { setCreditLimit, placeCreditHold } from "@/lib/server/ledger/credit-control";
+import { createSubscription } from "@/lib/server/ledger/subscriptions";
 import { postInvoice } from "@/lib/server/ledger/ar";
 import { seedBuiltInRoles, assignRole } from "@/lib/server/ledger/permissions";
 import type { InboundRecord } from "@/lib/server/inbound";
@@ -113,7 +119,10 @@ function as(userId: string) {
 }
 
 async function wipe() {
-  for (const t of ["CreditHold", "CreditLimit", "Counterparty", "Transmission", "UsageEvent", "Record"]) {
+  for (const t of [
+    "RecurringInvoiceIssue", "RecurringInvoice", "ApiKey",
+    "CreditHold", "CreditLimit", "Counterparty", "Transmission", "UsageEvent", "Record",
+  ]) {
     await db.$executeRawUnsafe(`DELETE FROM "${t}" WHERE "orgId" = '${ORG}'`);
   }
   await db.$transaction([
@@ -537,5 +546,191 @@ d("the credit gate at the door every send goes through", () => {
     // anybody reads this back, because the exposure will have moved.
     expect(override.detail).toContain("AED 2,000.00");
     expect(override.detail).toContain("AED 1,050.00");
+  });
+
+  /* ---------------------------------------- the doors, not the pipeline */
+
+  /**
+   * Everything above proves what `runSendPipeline` does once it is told who is
+   * sending and what they said about credit. These prove that the doors tell
+   * it.
+   *
+   * They did not. The override was wired to the invoice screen alone, so the
+   * browser's own send route — which is where bulk send, create-and-send and
+   * the fix-it queue all arrive — could not carry a reason and did not even
+   * carry the person, and the public API and the MCP tools had no field for
+   * one. The last door has nobody behind it at all: the nightly sweep cannot
+   * override and should not be able to, so what it owes is a report that says
+   * a refusal happened rather than silence that reads as "nothing was due".
+   */
+
+  it("carries the signed-in person and their reason from the browser's send route", async () => {
+    const draft = doc({ id: "ar-route-session", number: "INV-W1" });
+    await seedRecord("invoices", draft.id, draft, ENT);
+    as(SALIM);
+
+    const res = await sessionSend(
+      new Request(`http://localhost/api/invoices/${draft.id}/send`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ creditOverrideReason: "Cash on delivery agreed with the yard" }),
+      }),
+      { params: Promise.resolve({ id: draft.id }) },
+    );
+    const body = (await res.json()) as { blocked?: string; error?: string };
+
+    // Past the gate, and stopped where every document in this file stops: the
+    // buyer has no Peppol id.
+    expect(res.status).toBe(200);
+    expect(body.blocked).toBe("NOT_ON_NETWORK");
+
+    const override = (await timelineOf(draft.id)).find((e) => e.type === "credit_override")!;
+    expect(override.actor).toBe(SALIM);
+    expect(override.detail).toContain("Cash on delivery agreed with the yard");
+  });
+
+  it("checks the grant on that route rather than taking the sender's word for it", async () => {
+    const draft = doc({ id: "ar-route-session-nadia", number: "INV-W2" });
+    await seedRecord("invoices", draft.id, draft, ENT);
+    as(NADIA);
+
+    const res = await sessionSend(
+      new Request(`http://localhost/api/invoices/${draft.id}/send`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ creditOverrideReason: "I said it was fine" }),
+      }),
+      { params: Promise.resolve({ id: draft.id }) },
+    );
+    const body = (await res.json()) as { error?: string };
+
+    expect(res.status).toBe(403);
+    expect(body.error).toContain("Place and release credit holds");
+    expect(await timelineOf(draft.id)).toEqual([]);
+  });
+
+  it("still sends a document with no body at all, which is what a bulk send posts", async () => {
+    // The route reads an override out of the body; a request that carries none
+    // is the ordinary send and must not become a 400.
+    const ready = doc({ id: "ar-route-nobody", number: "INV-W3", lifecycleStatus: "READY", lockedAt: "2026-03-02T00:00:00.000Z" });
+    await seedRecord("invoices", ready.id, ready, ENT);
+    as(NADIA);
+
+    const res = await sessionSend(
+      new Request(`http://localhost/api/invoices/${ready.id}/send`, { method: "POST" }),
+      { params: Promise.resolve({ id: ready.id }) },
+    );
+
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { blocked?: string }).blocked).toBe("NOT_ON_NETWORK");
+  });
+
+  it("takes a reason from the public API and refuses it, because a key is nobody", async () => {
+    const draft = doc({ id: "ar-route-api", number: "INV-W4" });
+    await seedRecord("invoices", draft.id, draft, ENT);
+    const { plaintext } = await createApiKey(ORG, "Integration");
+
+    const res = await apiSend(
+      new Request(`http://localhost/api/v1/invoices/${draft.id}/send`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${plaintext}`, "content-type": "application/json" },
+        body: JSON.stringify({ creditOverrideReason: "Sales say it is agreed" }),
+      }),
+      { params: Promise.resolve({ id: draft.id }) },
+    );
+    const body = (await res.json()) as { error?: string };
+
+    expect(res.status).toBe(403);
+    expect(body.error).toContain("nobody to hold");
+    // The reason the sale is stopped is still the customer, not the login.
+    expect(body.error).toContain("over their limit");
+    expect(await timelineOf(draft.id)).toEqual([]);
+    expect((await storedRow<Invoice>("invoices", draft.id))!.lifecycleStatus).toBe("DRAFT");
+  });
+
+  it("hands the MCP send tool a reason and the person the transport authenticated", async () => {
+    const send = MCP_TOOL_BY_NAME.get("send_invoice")!;
+    const refused = doc({ id: "ar-route-mcp-keyed", number: "INV-W5" });
+    await seedRecord("invoices", refused.id, refused, ENT);
+
+    // No third argument is what the endpoint passes for a workspace API key,
+    // and an override nobody can be held to is refused there as it is anywhere.
+    await expect(send.handler(ORG, { invoiceId: refused.id, creditOverrideReason: "The assistant was told to" }))
+      .rejects.toThrow(/nobody to hold/);
+    expect(await timelineOf(refused.id)).toEqual([]);
+
+    const overridden = doc({ id: "ar-route-mcp-named", number: "INV-W6" });
+    await seedRecord("invoices", overridden.id, overridden, ENT);
+
+    const result = (await send.handler(
+      ORG,
+      { invoiceId: overridden.id, creditOverrideReason: "Cash on delivery agreed with the customer" },
+      SALIM,
+    )) as { blocked?: string };
+
+    expect(result.blocked).toBe("NOT_ON_NETWORK");
+    const override = (await timelineOf(overridden.id)).find((e) => e.type === "credit_override")!;
+    expect(override.actor).toBe(SALIM);
+  });
+
+  it("reports the tenant whose recurring invoices were all refused, which used to look like nothing due", async () => {
+    /* The sweep recorded a per-entity outcome only where it raised something,
+     * so a tenant credit control stopped read exactly like a tenant with
+     * nothing to bill — and an unattended job that fails silently is the one
+     * somebody finds a quarter later. */
+    await createCounterparty({
+      orgId: ORG, entityId: ENT,
+      counterparty: { code: "HARBOUR", name: "Harbour Works LLC", kind: "CUSTOMER", paymentTerms: 30 },
+    });
+    await placeCreditHold({
+      orgId: ORG, entityId: ENT, partyKey: "HARBOUR",
+      reason: "Two cheques returned", on: "2025-11-01", actorId: SALIM,
+    });
+    await createSubscription({
+      orgId: ORG, entityId: ENT,
+      subscription: {
+        code: "SUB-HARBOUR", customerCode: "HARBOUR", customerName: "Harbour Works LLC",
+        frequency: "MONTHLY", startsOn: "2025-12-01", paymentTerms: 30,
+        lines: [{ description: "Berth monitoring", quantityMilli: 1000, unitPriceMinor: 100_000 }],
+      },
+    });
+
+    /* The route fails closed on an unset secret, so the run needs one — and it
+     * is put back afterwards, because a worker process is shared with whatever
+     * test file runs next. */
+    const secretBefore = process.env.CRON_SECRET;
+    process.env.CRON_SECRET = "test-cron-secret";
+    /* An `asOf` before every other subscription in this suite, so the sweep —
+     * which walks every tenant with a ledger — bills nobody else's book while
+     * proving what it says about this one. */
+    const res = await cronSweep(
+      new Request("http://localhost/api/cron/tenant-work?asOf=2025-12-15", {
+        method: "POST",
+        headers: { authorization: "Bearer test-cron-secret" },
+      }),
+    ).finally(() => {
+      if (secretBefore === undefined) delete process.env.CRON_SECRET;
+      else process.env.CRON_SECRET = secretBefore;
+    });
+    const body = (await res.json()) as {
+      refusedSubscriptions: number;
+      note: string;
+      outcomes: { orgId: string; entityId: string; invoicesRaised?: number; note?: string; refused?: { code: string; customerName: string; headline: string; scheduledOn: string }[] }[];
+    };
+
+    expect(res.status).toBe(200);
+    const mine = body.outcomes.find((o) => o.orgId === ORG && o.entityId === ENT)!;
+    expect(mine).toBeTruthy();
+    expect(mine.invoicesRaised).toBeUndefined(); // nothing was raised, and that is the point
+    expect(mine.refused).toHaveLength(1);
+    expect(mine.refused![0].code).toBe("SUB-HARBOUR");
+    expect(mine.refused![0].scheduledOn).toBe("2025-12-01");
+    expect(mine.refused![0].headline).toContain("on hold");
+    expect(mine.note).toContain("still due");
+    // And at the top, where whoever reads a scheduled run stops reading.
+    expect(body.refusedSubscriptions).toBeGreaterThanOrEqual(1);
+    expect(body.note).toContain("did not invoice");
+    // Nothing was billed to a customer on hold.
+    expect(await db.recurringInvoiceIssue.count({ where: { orgId: ORG } })).toBe(0);
   });
 });

@@ -6,7 +6,7 @@ import { openBooks, openFiscalYear } from "@/lib/server/ledger/setup";
 import {
   attach, listAttachments, getAttachment, removeAttachment, attachmentCountsFor, MAX_BYTES,
 } from "@/lib/server/ledger/attachments";
-import { auditTrail, provenanceSummary, integrityCheck } from "@/lib/server/ledger/audit";
+import { auditTrail, provenanceSummary, integrityCheck, storyOf, type AuditEntry } from "@/lib/server/ledger/audit";
 
 const db = new PrismaClient();
 const d = process.env.DATABASE_URL ? describe : describe.skip;
@@ -329,5 +329,125 @@ d("attachments and the audit trail", () => {
     ]);
     const healed = await integrityCheck({ orgId: ORG, entityId: ENT });
     expect(healed.ok).toBe(true);
+  });
+});
+
+/**
+ * The sentence itself, composed rather than read back off a query.
+ *
+ * `auditTrail` builds an entry and calls `storyOf` on it, so every test above
+ * exercises the sentence only through the states the ledger can actually get
+ * itself into. Several of the phrases below are for states it cannot: an actor
+ * that posted without naming itself, a source document with a type and no
+ * reference, an entry marked reversed with nothing pointing at the reversal.
+ * Those are the phrases a restore, an import or a defect elsewhere would
+ * produce, and they are exactly the ones nobody would notice were wrong —
+ * which is why they are worth composing directly.
+ *
+ * No database: this is a pure function of one entry, and gating it on one
+ * would mean the sentence goes unchecked wherever the suite runs without a
+ * ledger behind it.
+ */
+describe("an entry told as a sentence", () => {
+  /** A plain human posting, which every case below varies one field of. */
+  const entry = (over: Partial<AuditEntry> = {}): AuditEntry => ({
+    id: "e1",
+    reference: "GJ-1",
+    entryDate: new Date("2026-03-03T00:00:00Z"),
+    postedAt: new Date("2026-03-03T09:00:00Z"),
+    createdAt: new Date("2026-03-03T09:00:00Z"),
+    status: "posted",
+    memo: "Consulting fee",
+    periodLabel: "March 2026",
+    actorType: "HUMAN",
+    actorId: "u-alice",
+    machinePosted: false,
+    attributed: true,
+    source: "manual",
+    sourceType: null,
+    sourceId: null,
+    externalKey: null,
+    settlesId: null,
+    reversalOf: null,
+    reversedBy: null,
+    attachments: 0,
+    amountMinor: 100_000n,
+    currency: "AED",
+    story: "",
+    ...over,
+  });
+
+  it("names the person, the document and the day, and stops there", () => {
+    expect(storyOf(entry({ source: "invoice", sourceType: "INVOICE", sourceId: "INV-001" })))
+      .toBe("Posted by u-alice from invoice INV-001 on 3 March 2026.");
+  });
+
+  it("carries the year, because an audit trail is read years later", () => {
+    // "3 March" next to a second date from another year is a date somebody has
+    // to go and look up.
+    expect(storyOf(entry())).toContain("3 March 2026");
+  });
+
+  it("says a manual journal is one rather than inventing a document for it", () => {
+    expect(storyOf(entry())).toBe("Posted by u-alice as a manual journal on 3 March 2026.");
+  });
+
+  it("names the kind of document when the reference is missing", () => {
+    expect(storyOf(entry({ source: "bank", sourceType: "BANK_STATEMENT", sourceId: null })))
+      .toContain("from a bank statement");
+  });
+
+  it("falls back to the source when there is no document type at all", () => {
+    expect(storyOf(entry({ source: "payroll" }))).toContain("from payroll");
+  });
+
+  it("says an actor did not identify itself rather than leaving the sentence blank", () => {
+    // Each of these is an entry nobody can be asked about, and the sentence has
+    // to say so — an unattributed posting reading like an attributed one is the
+    // finding the whole screen exists to surface.
+    const unnamed = (actorType: string) => storyOf(entry({ actorType, actorId: null, machinePosted: actorType !== "HUMAN", attributed: false }));
+    expect(unnamed("HUMAN")).toContain("Posted by hand, with nobody recorded");
+    expect(unnamed("RULE")).toContain("Posted automatically by a rule");
+    expect(unnamed("MODEL")).toContain("Posted by a model that did not name itself");
+    expect(unnamed("AGENT")).toContain("Posted by an agent that did not name itself");
+    expect(unnamed("INTEGRATION")).toContain("Posted by an integration that did not name itself");
+    expect(unnamed("SOMETHING_NEW")).toContain("Posted by something that did not identify itself");
+  });
+
+  it("names the integration by name when it gave one", () => {
+    expect(storyOf(entry({ actorType: "INTEGRATION", actorId: "stripe", machinePosted: true })))
+      .toContain("Posted by the stripe integration");
+  });
+
+  it("says what the entry settles and what it reverses, in that order", () => {
+    const s = storyOf(entry({
+      source: "payment", sourceType: "RECEIPT", sourceId: "RCT-009",
+      settlesId: "INV-001",
+      reversalOf: { id: "e0", reference: "GJ-9", entryDate: new Date("2026-01-31T00:00:00Z") },
+      attachments: 3,
+    }));
+    expect(s).toBe(
+      "Posted by u-alice from receipt RCT-009 on 3 March 2026, settling INV-001, " +
+      "reversing GJ-9 of 31 January 2026, with 3 documents attached.",
+    );
+  });
+
+  it("counts one document as one, not as 1 documents", () => {
+    expect(storyOf(entry({ attachments: 1 }))).toContain("with 1 document attached");
+  });
+
+  it("says an entry has been reversed even when nothing points at the reversal", () => {
+    // `reverse()` always leaves the link behind, so this is the state a
+    // restore or a direct fix-up produces. Reading "posted" off an entry that
+    // has been reversed is how a reversed figure ends up in a return, so the
+    // sentence says it from the status alone when the link is gone.
+    expect(storyOf(entry({ status: "reversed" }))).toContain("since reversed");
+    // And it is not said twice when the link IS there.
+    const linked = storyOf(entry({
+      status: "reversed",
+      reversedBy: { id: "e2", reference: "GJ-2", entryDate: new Date("2026-04-05T00:00:00Z") },
+    }));
+    expect(linked).toContain("reversed by GJ-2 on 5 April 2026");
+    expect(linked).not.toContain("since reversed");
   });
 });

@@ -502,6 +502,17 @@ export async function postReceipt(opts: {
 export interface OpenItem {
   sourceId: string;
   memo: string;
+  /**
+   * The journal reference of the entry that opened the item — series and
+   * number, as `postInvoice` hands it back.
+   *
+   * The document id and the memo name the invoice; this names the posting, and
+   * they are not the same thing to anybody reconciling. A collections list, a
+   * statement or a customer's own query starts from one of the two, and an
+   * ageing that carried only the first left every caller that shows a reference
+   * to go back to the journal for it.
+   */
+  reference: string;
   /** The day the document was raised. */
   date: string;
   /** The day it falls due, where the document carried terms. */
@@ -516,6 +527,11 @@ export interface OpenItem {
 /** Whole days, so a report run at teatime says the same as one run at dawn. */
 function daysBetween(from: Date, to: Date): number {
   return Math.floor((to.getTime() - from.getTime()) / 86_400_000);
+}
+
+/** How a posting names itself, the way `postInvoice` hands the reference back. */
+function reference(entry: { series: string; number: string }): string {
+  return `${entry.series}-${entry.number}`;
 }
 
 export async function receivablesAgeing(opts: {
@@ -535,7 +551,7 @@ export async function receivablesAgeing(opts: {
       entry: { orgId: opts.orgId, status: { in: ["posted", "reversed"] }, entryDate: { lte: asOf } },
     },
     include: {
-      entry: { select: { entryDate: true, dueDate: true, sourceId: true, settlesId: true, sourceType: true, memo: true, source: true } },
+      entry: { select: { entryDate: true, dueDate: true, sourceId: true, settlesId: true, sourceType: true, memo: true, source: true, series: true, number: true } },
     },
     orderBy: { entry: { entryDate: "asc" } },
   });
@@ -546,7 +562,14 @@ export async function receivablesAgeing(opts: {
   //
   // The document's own age is what matters, so the date comes from the invoice
   // that opened the item, never from the receipt that closed part of it.
-  const byDoc = new Map<string, { memo: string; date: Date; due: Date | null; outstanding: bigint; opened: boolean }>();
+  //
+  // The reference follows the same rule as the memo and the date, and for the
+  // same reason: it is the opening entry's, so an item part-settled by a
+  // receipt still names the invoice's posting rather than the receipt's. Where
+  // nothing opened the item — money on account, which nets against no document
+  // — the movement that put it there is the entry that opened it, and its own
+  // reference is the only true answer.
+  const byDoc = new Map<string, { memo: string; reference: string; date: Date; due: Date | null; outstanding: bigint; opened: boolean }>();
   for (const l of lines) {
     // Line-level settlement first: one batch payment entry discharges several
     // bills, and the entry-level column can only name one of them.
@@ -555,10 +578,10 @@ export async function receivablesAgeing(opts: {
     const prev = byDoc.get(key);
     if (prev) {
       prev.outstanding += l.functionalAmountMinor;
-      if (opensItem && !prev.opened) { prev.memo = l.entry.memo ?? prev.memo; prev.date = l.entry.entryDate; prev.due = l.entry.dueDate; prev.opened = true; }
+      if (opensItem && !prev.opened) { prev.memo = l.entry.memo ?? prev.memo; prev.reference = reference(l.entry); prev.date = l.entry.entryDate; prev.due = l.entry.dueDate; prev.opened = true; }
     } else {
       byDoc.set(key, {
-        memo: l.entry.memo ?? "", date: l.entry.entryDate, due: l.entry.dueDate,
+        memo: l.entry.memo ?? "", reference: reference(l.entry), date: l.entry.entryDate, due: l.entry.dueDate,
         outstanding: l.functionalAmountMinor, opened: opensItem,
       });
     }
@@ -584,7 +607,7 @@ export async function receivablesAgeing(opts: {
     const daysOverdue = row.due ? Math.max(0, daysBetween(row.due, asOf)) : 0;
     if (daysOverdue > 0) overdue += row.outstanding;
     open.push({
-      sourceId, memo: row.memo,
+      sourceId, memo: row.memo, reference: row.reference,
       date: row.date.toISOString().slice(0, 10),
       dueDate: row.due ? row.due.toISOString().slice(0, 10) : null,
       outstandingMinor: row.outstanding.toString(),

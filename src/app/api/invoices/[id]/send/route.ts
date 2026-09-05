@@ -4,12 +4,33 @@ import { runSendPipeline } from "@/lib/server/send";
 
 export const runtime = "nodejs";
 
-/** Send an invoice (validate → PINT AE UBL + TDD → gateway → apply MLS). */
+/**
+ * Send an invoice (validate → PINT AE UBL + TDD → gateway → apply MLS).
+ *
+ * **Who is sending, and what they said about credit.** Sending a draft
+ * finalises it, so the pipeline puts it through the credit gate — and a
+ * refusal there can be sent over, on a reason, by somebody who holds the grant
+ * that releases credit holds. Every send from a browser arrives here: the list's
+ * bulk send, create-and-send, the fix-it queue. Without the person and the
+ * reason travelling with the request, all of those refused with a sentence
+ * telling the sender to go and use the invoice screen, which is the one place
+ * the override had been wired.
+ *
+ * The reason is carried, never trusted: `runSendPipeline` checks the grant
+ * against this entity and writes the override onto the document's timeline with
+ * the limit, the exposure and the grounds in it before anything is transmitted.
+ */
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
     const { id } = await ctx.params;
-    const { orgId } = await requireSession();
-    const outcome = await runSendPipeline(orgId, id);
+    const { orgId, userId } = await requireSession();
+    // A send carries no body until somebody overrides a credit refusal, so an
+    // empty one is the ordinary case rather than a malformed request.
+    const body = (await req.json().catch(() => ({}))) as { creditOverrideReason?: string };
+    const outcome = await runSendPipeline(orgId, id, {
+      actorId: userId,
+      creditOverrideReason: body.creditOverrideReason ?? null,
+    });
     if (!outcome.ok) return json({ error: outcome.error, issues: outcome.issues }, outcome.status);
     return json({ invoice: outcome.invoice, blocked: outcome.blocked });
   } catch (e) {

@@ -8,6 +8,8 @@ import {
   type NewSalesOrder, type NewSalesOrderLine,
 } from "@/lib/server/ledger/sales-orders";
 import { LedgerError } from "@/lib/server/ledger/post";
+import { floorOf } from "@/components/ledger/order-edit";
+import { readFileSync } from "node:fs";
 
 const db = new PrismaClient();
 const d = process.env.DATABASE_URL ? describe : describe.skip;
@@ -311,6 +313,13 @@ d("quotations and sales orders", () => {
       lines: [{ orderLineId: first.id, quantityMilli: 4_000 }],
     });
 
+    // Both floors reach the editor, not only the one it used to refuse on: the
+    // detail is what `OrderEditor` is handed, and a figure the screen cannot
+    // see is a figure it cannot warn about before the round trip.
+    const detail = await orderDetail({ orgId: ORG, orderId: order.id, entityId: ENT });
+    expect(detail.lines[0].invoicedMilli).toBe("4000");
+    expect(detail.lines[0].deliveredMilli).toBe("0");
+
     const cut = updateOrder({
       orgId: ORG, orderId: order.id, entityId: ENT,
       patch: {
@@ -437,5 +446,48 @@ d("quotations and sales orders", () => {
     expect((await expireQuotes({ orgId: OTHER_ORG, entityId: ENT, asOf: "2030-01-01" })).expired).toBe(0);
     // …and the neighbour's sweep left ours exactly where it was.
     expect(await statusOf(quote.id)).toBe("draft");
+  });
+});
+
+/*
+ * The floor the editor draws, against the floor the subledger draws.
+ *
+ * `updateOrder` refuses a cut below what has been invoiced OR delivered,
+ * whichever is greater, and `ledger-deliveries.test.ts` proves it does. The
+ * editor is the half a person actually meets, and it compared a new quantity
+ * against `invoicedMilli` alone — so a line with sixty delivered and forty
+ * invoiced could be typed down to fifty, saved, and refused by the server after
+ * the round trip. The two files are compared here rather than each being
+ * trusted separately: the sentences must be the same sentences, because a
+ * browser that refuses in different words is teaching a different rule.
+ */
+describe("the sales-order editor puts the floor where the subledger puts it", () => {
+  const module = readFileSync("src/lib/server/ledger/sales-orders.ts", "utf8");
+
+  it("takes the greater of the two quantities, and names which one is binding", () => {
+    expect(floorOf(4_000n, 0n)).toMatchObject({ milli: 4_000n, binding: "invoiced" });
+    expect(floorOf(0n, 6_000n)).toMatchObject({ milli: 6_000n, binding: "delivered" });
+    // Both non-nil: the larger binds, and the smaller is still named, because
+    // somebody told only that an invoice exists will credit it and find the
+    // stock still out.
+    expect(floorOf(4_000n, 6_000n)).toMatchObject({ milli: 6_000n, binding: "delivered" });
+    expect(floorOf(6_000n, 4_000n)).toMatchObject({ milli: 6_000n, binding: "invoiced" });
+    expect(floorOf(0n, 0n).milli).toBe(0n);
+  });
+
+  it("says what the subledger says about the same two figures", () => {
+    // The exact sentence `ledger-deliveries.test.ts` pins on the server's
+    // refusal for forty invoiced and sixty delivered.
+    expect(floorOf(40_000n, 60_000n).said).toBe(
+      "has been invoiced for 40 and has had 60 delivered, and the delivered quantity is the binding one",
+    );
+    expect(floorOf(0n, 60_000n).said).toBe("has already had 60 delivered");
+    expect(floorOf(4_000n, 0n).said).toBe("has already been invoiced for 4");
+
+    // And the two remedies are the subledger's own, word for word: an invoice
+    // is credited and goods are returned, and being told the wrong one sends
+    // somebody to the wrong document.
+    expect(module).toContain(floorOf(0n, 60_000n).remedy);
+    expect(module).toContain(floorOf(4_000n, 0n).remedy);
   });
 });

@@ -210,7 +210,13 @@ export default function InboxPage() {
               holds, and where it does not the reason and the fix are given
               instead. `simulated` without `known` on purpose: until the server
               has answered, the version that promises nothing is the safe one to
-              be wrong with. */}
+              be wrong with.
+
+              The other one promised "one-click export to your accounting", and
+              there is no such export: taking a document into the books sets a
+              marker on the row and sends nothing anywhere, which is what the
+              toast on that button already says. It describes what the buttons
+              on this screen actually do instead. */}
           {gateway.simulated ? (
             <EmptyState
               icon={<Inbox />}
@@ -221,7 +227,7 @@ export default function InboxPage() {
             <EmptyState
               icon={<Inbox />}
               title="No inbound invoices yet"
-              description="When a supplier sends you an e-invoice through Peppol, it arrives here — validated, with a human-readable view and one-click export to your accounting."
+              description="When a supplier sends you an e-invoice through Peppol, it arrives here — checked against the envelope it came in, with anything that disagrees named on the row, and yours to accept or reject. Marking one as taken into the books records that you have dealt with it; nothing is sent to an accounting system."
             />
           )}
           <div className="mx-auto mt-4 flex max-w-xl items-center gap-2 rounded-xl border border-border bg-card p-3 text-sm text-muted-foreground">

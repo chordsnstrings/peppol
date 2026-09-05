@@ -8,14 +8,27 @@ import type { Customer, Entity, Invoice } from "@/lib/domain/types";
 
 /**
  * ARKS capabilities exposed as MCP tools. Each handler runs with an authenticated
- * tenant (orgId from the API key), reusing the exact same server logic as the
- * public REST API — so an AI client and a script behave identically.
+ * tenant — the orgId behind the bearer token, whether that was a workspace API
+ * key or an OAuth access token — reusing the exact same server logic as the
+ * public REST API, so an AI client and a script behave identically.
+ *
+ * Identically includes the refusals. A tool that quietly worked round a control
+ * the REST API enforces would make the assistant the way past it: the buyer's
+ * address, the AED conversion on a foreign-currency invoice and the customer's
+ * credit limit all answer here exactly as they answer there.
  */
 export interface McpTool {
   name: string;
   description: string;
   inputSchema: Record<string, unknown>;
-  handler: (orgId: string, args: Record<string, unknown>) => Promise<unknown>;
+  /**
+   * `actorId` is the person the transport authenticated, where it authenticated
+   * one. An OAuth sign-in names a user; a workspace API key names nobody, and
+   * is left undefined rather than filled in with something plausible. Only the
+   * credit override reads it, and it is the difference between an override
+   * somebody can be held to and one nobody can.
+   */
+  handler: (orgId: string, args: Record<string, unknown>, actorId?: string | null) => Promise<unknown>;
 }
 
 const TAX_CODES = Object.keys(TAX_PROFILES);
@@ -32,6 +45,25 @@ const lineSchema = {
   required: ["description", "qty", "unitPriceMinor"],
 };
 
+/**
+ * The buyer's address. Required on a tax invoice, not decorative: BR-08 and
+ * BR-10 make the customer's postal address group mandatory and Article 59(1)(c)
+ * of the Executive Regulation asks for it on the face of the document, so a
+ * payload without one builds a draft that validation refuses to send.
+ */
+const addressSchema = {
+  type: "object",
+  properties: {
+    street: { type: "string" },
+    additional: { type: "string" },
+    city: { type: "string" },
+    emirate: { type: "string", description: "UAE emirate, for an address in the UAE" },
+    poBox: { type: "string" },
+    country: { type: "string", description: "ISO country code, e.g. AE" },
+  },
+  required: ["country"],
+};
+
 const buyerSchema = {
   type: "object",
   properties: {
@@ -41,8 +73,43 @@ const buyerSchema = {
     peppolId: { type: "string", description: "Peppol participant id, e.g. 0235:100..." },
     email: { type: "string" },
     phone: { type: "string" },
+    address: addressSchema,
   },
-  required: ["nameEn"],
+  required: ["nameEn", "address"],
+};
+
+/**
+ * The rate a foreign-currency document converts to dirhams at.
+ *
+ * Article 69 of Federal Decree-Law 8/2017 requires the tax on it to be stated
+ * in AED and Article 59(1)(k) of the Executive Regulation requires the
+ * converted figure and the rate to appear on the invoice — so an invoice in
+ * anything but AED that charges tax cannot be sent without this.
+ */
+const fxSchema = {
+  type: "object",
+  properties: {
+    rateToAED: { type: "string", description: "Units of AED per unit of the invoice currency, e.g. \"3.6725\"" },
+    source: { type: "string", enum: ["CBUAE", "MANUAL"], description: "Where the rate came from; anything else is recorded as MANUAL" },
+    rateDate: { type: "string", description: "The day the rate is for; defaults to the supply date, which is the day Article 69 fixes" },
+  },
+  required: ["rateToAED"],
+};
+
+/**
+ * What a caller says when it means to send over a credit refusal.
+ *
+ * The same words on both tools that transmit, because the refusal reaches them
+ * both the same way: sending a draft finalises it, and finalising is where the
+ * customer's limit is checked.
+ */
+const creditOverrideSchema = {
+  type: "string",
+  description:
+    "Send over a credit refusal, on a reason that is recorded on the invoice's timeline with the limit, the " +
+    "exposure and the grounds. An override has to be somebody's: it is taken only where this connection " +
+    "authenticated a person, and only where that person holds the grant that releases credit holds. A workspace " +
+    "API key authenticates a workspace and names nobody, so an override sent with one is refused and says so.",
 };
 
 function compactInvoice(i: Invoice) {
@@ -144,6 +211,7 @@ export const MCP_TOOLS: McpTool[] = [
       properties: {
         entityId: { type: "string" },
         currency: { type: "string" },
+        fx: fxSchema,
         buyer: buyerSchema,
         lines: { type: "array", items: lineSchema },
       },
@@ -160,29 +228,34 @@ export const MCP_TOOLS: McpTool[] = [
   {
     name: "create_invoice",
     description:
-      "Create a UAE-compliant invoice. Amounts are integer minor units (fils). Totals, VAT per category and document type are computed automatically. Set `send: true` to also transmit it to the FTA/Peppol network (validate first). Returns the created invoice.",
+      "Create a UAE-compliant invoice. Amounts are integer minor units (fils). Totals, VAT per category and document type are computed automatically. The buyer needs an address — a tax invoice has to carry one — and an invoice in any currency but AED needs `fx`, without which its tax cannot be stated in AED. Set `send: true` to also transmit it to the FTA/Peppol network (validate first); a send can be refused on the customer's credit limit, and `sendError` says so and leaves the invoice as a draft. Returns the created invoice.",
     inputSchema: {
       type: "object",
       properties: {
         entityId: { type: "string", description: "The billing business — see list_entities" },
         number: { type: "string", description: "Invoice number; omit to leave blank for a draft" },
         currency: { type: "string", description: "Defaults to the entity's currency" },
+        fx: fxSchema,
         buyer: buyerSchema,
         lines: { type: "array", items: lineSchema },
         notes: { type: "string" },
         send: { type: "boolean", description: "Transmit after creating" },
+        creditOverrideReason: creditOverrideSchema,
       },
       required: ["entityId", "buyer", "lines"],
     },
-    async handler(orgId, args) {
+    async handler(orgId, args, actorId) {
       const entity = await getRecord<Entity>(orgId, "entities", String(args.entityId ?? ""));
       if (!entity) throw new Error("Entity not found");
       const invoice = buildInvoiceFromApi(entity, args as unknown as ApiInvoiceInput);
       await putRecord(orgId, "invoices", invoice);
       if (args.send === true) {
-        const outcome = await runSendPipeline(orgId, invoice.id);
-        if (!outcome.ok) return { invoice, sendError: outcome.error, issues: outcome.issues };
-        return { invoice: outcome.invoice, blocked: outcome.blocked };
+        const outcome = await runSendPipeline(orgId, invoice.id, {
+          actorId: actorId ?? null,
+          creditOverrideReason: typeof args.creditOverrideReason === "string" ? args.creditOverrideReason : null,
+        });
+        if (!outcome.ok) return { invoice, sendError: outcome.error, issues: outcome.issues, simulated: outcome.simulated };
+        return { invoice: outcome.invoice, blocked: outcome.blocked, simulated: outcome.simulated };
       }
       return { invoice };
     },
@@ -190,16 +263,26 @@ export const MCP_TOOLS: McpTool[] = [
   {
     name: "send_invoice",
     description:
-      "Send an existing invoice: validate → generate PINT AE UBL + Tax Data Document → transmit the exchange leg to the buyer and the reporting leg to the FTA. Returns the updated invoice with its new status.",
+      "Send an existing invoice: validate → generate PINT AE UBL + Tax Data Document → transmit the exchange leg to the buyer and the reporting leg to the FTA. Sending a draft finalises it, which is where the customer's credit limit is checked, so this can come back refused with the limit, what they already carry and where this document would take them. Returns the updated invoice with its new status.",
     inputSchema: {
       type: "object",
-      properties: { invoiceId: { type: "string" } },
+      properties: {
+        invoiceId: { type: "string" },
+        creditOverrideReason: creditOverrideSchema,
+      },
       required: ["invoiceId"],
     },
-    async handler(orgId, args) {
-      const outcome = await runSendPipeline(orgId, String(args.invoiceId ?? ""));
+    async handler(orgId, args, actorId) {
+      const outcome = await runSendPipeline(orgId, String(args.invoiceId ?? ""), {
+        actorId: actorId ?? null,
+        creditOverrideReason: typeof args.creditOverrideReason === "string" ? args.creditOverrideReason : null,
+      });
       if (!outcome.ok) throw new Error(outcome.error ?? "Send failed");
-      return { invoice: outcome.invoice, blocked: outcome.blocked };
+      /* `simulated` says the acceptance was written by this deployment's own
+       * driver rather than by a gateway. An assistant reporting the result to a
+       * person has to repeat that qualifier, and it cannot read the deployment's
+       * environment to find it out for itself. */
+      return { invoice: outcome.invoice, blocked: outcome.blocked, simulated: outcome.simulated };
     },
   },
   {

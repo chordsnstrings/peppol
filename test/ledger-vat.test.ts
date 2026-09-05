@@ -1,12 +1,29 @@
-import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, vi } from "vitest";
+import { readFileSync, existsSync } from "node:fs";
 import { PrismaClient } from "@prisma/client";
 import { postInvoice } from "@/lib/server/ledger/ar";
 import { postBill } from "@/lib/server/ledger/ap";
 import { post, reverse } from "@/lib/server/ledger/post";
-import { vatReturn, registrationThreshold } from "@/lib/server/ledger/vat";
+import { vatReturn, registrationThreshold, correctionsToFiledPeriods } from "@/lib/server/ledger/vat";
 import { openBooks, openFiscalYear } from "@/lib/server/ledger/setup";
 import { recordFiling, recordRegistration } from "@/lib/server/ledger/tax-periods";
 import type { Invoice, InvoiceLine, TaxProfileCode } from "@/lib/domain/types";
+
+/**
+ * Who is asking, for the route tests at the bottom of this file.
+ *
+ * A route handler is a function from a Request to a Response and needs no
+ * server to call; the only thing between a test and one is the session. This
+ * workspace configures no roles, and a workspace with no roles is allowed
+ * everything by design, so the guard runs for real and says yes.
+ */
+const seat = vi.hoisted(() => ({ orgId: "t-org-vat", userId: "u-vat" }));
+vi.mock("@/lib/server/session", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/server/session")>();
+  return { ...actual, requireSession: async () => ({ orgId: seat.orgId, userId: seat.userId }) };
+});
+
+import { GET as vatGet } from "@/app/api/ledger/vat/route";
 
 const db = new PrismaClient();
 const d = process.env.DATABASE_URL ? describe : describe.skip;
@@ -726,6 +743,46 @@ d("VAT 201 return", () => {
       expect(t.standing).toBe("over_mandatory");
       expect(t.totalMinor).toBe("20000000");
     });
+
+    /**
+     * The last hop, and the one that was missing.
+     *
+     * Everything above proves the measure. None of it proved that anybody
+     * could obtain it: the only reader in the whole product was the attention
+     * list, which raises "VAT registration is now required" and links to the
+     * VAT screen for the figures behind it — a screen whose route served the
+     * return and nothing else. So the route is called here rather than the
+     * module, over the fixture this describe has already built, because a
+     * function that works and an answer a screen can reach are different facts
+     * and only the second one is a product.
+     */
+    it("is served by the VAT route, as at the day the caller asks about", async () => {
+      const res = await vatGet(new Request(
+        "http://ledger.test/api/ledger/vat?entityId=t-ent-vat-reg&from=2026-10-01&to=2026-10-31&asOf=2026-10-15",
+      ));
+      expect(res.status).toBe(200);
+      const body = await res.json();
+
+      // The return is still the return; the threshold rides beside it.
+      expect(body.netVatMinor).toBeDefined();
+      expect(body.registrationThreshold.registered).toBe(false);
+      expect(body.registrationThreshold.standing).toBe("over_mandatory");
+      expect(body.registrationThreshold.totalMinor).toBe("20000000");
+      expect(body.registrationThreshold.crossedOn).toBe("2026-06-20");
+      expect(body.registrationThreshold.applyBy).toBe("2026-07-20");
+      // The window the figure covers, so a screen can say which twelve months
+      // it is rather than implying the period the return is for.
+      expect(body.registrationThreshold.from).toBe("2025-10-16");
+      expect(body.registrationThreshold.to).toBe("2026-10-15");
+    });
+
+    it("refuses a date the route cannot read rather than answering as at today", async () => {
+      const res = await vatGet(new Request(
+        "http://ledger.test/api/ledger/vat?entityId=t-ent-vat-reg&from=2026-10-01&to=2026-10-31&asOf=the fifteenth",
+      ));
+      expect(res.status).toBe(422);
+      expect((await res.json()).error).toMatch(/valid date/i);
+    });
   });
 
   describe("corrections to a return already filed", () => {
@@ -828,5 +885,133 @@ d("VAT 201 return", () => {
       expect(r.voluntaryDisclosure.note).toMatch(/nothing here calls for a voluntary disclosure/);
       expect(r.warnings.find((x) => /Article 10/.test(x))).toBeUndefined();
     });
+
+    /**
+     * The threshold is AED 10,000 and the movement is in whatever the books
+     * are kept in, so on a book that is not in dirhams the comparison is not
+     * like for like. The module says so; a screen that prints "over AED
+     * 10,000" against a dollar figure states a test nobody has performed, and
+     * this is the flag that stops it.
+     */
+    it("says the threshold is a dirham figure when the books are not kept in dirhams", async () => {
+      const from = new Date("2026-04-01T00:00:00Z");
+      const to = new Date("2026-06-30T00:00:00Z");
+
+      const inDirhams = await correctionsToFiledPeriods({ orgId: ORG, entityId: ENT, from, to, currency: "AED" });
+      expect(inDirhams.currencyDiffers).toBe(false);
+      expect(inDirhams.note).not.toMatch(/not\s+directly comparable/);
+      expect(inDirhams.byPeriod.find((p) => p.label === "Jan-Mar 2026")!.overThreshold).toBe(true);
+
+      const inDollars = await correctionsToFiledPeriods({ orgId: ORG, entityId: ENT, from, to, currency: "USD" });
+      expect(inDollars.currencyDiffers).toBe(true);
+      expect(inDollars.note).toMatch(/kept in USD/);
+      expect(inDollars.note).toMatch(/not\s+directly comparable/);
+      // The figures themselves are the same rows read the same way — only the
+      // disclosure about what they can be compared against has changed.
+      expect(inDollars.byPeriod).toEqual(inDirhams.byPeriod);
+      expect(inDollars.largestMinor).toBe(inDirhams.largestMinor);
+    });
+
+    /**
+     * The same last hop, from the other end. This describe's registration is
+     * in force, which is the case the threshold answers without reading the
+     * ledger at all — and the case a screen can most easily get wrong, because
+     * every amount comes back null and a nil is not what null means.
+     */
+    it("is served by the VAT route beside the return it belongs to", async () => {
+      const res = await vatGet(new Request(
+        `http://ledger.test/api/ledger/vat?entityId=${ENT}&from=2026-04-01&to=2026-06-30`,
+      ));
+      expect(res.status).toBe(200);
+      const body = await res.json();
+
+      expect(body.voluntaryDisclosure.byPeriod.length).toBeGreaterThan(0);
+      expect(body.voluntaryDisclosure.currencyDiffers).toBe(false);
+      expect(body.voluntaryDisclosure.thresholdMinor).toBe("1000000");
+
+      expect(body.registrationThreshold.standing).toBe("registered");
+      expect(body.registrationThreshold.trn).toBe("100000000000003");
+      // Not measured, which is a different statement from nothing supplied.
+      expect(body.registrationThreshold.totalMinor).toBeNull();
+      expect(body.registrationThreshold.suppliesMinor).toBeNull();
+      // The dirham thresholds are quoted all the same: they are what the
+      // figure would have been measured against.
+      expect(body.registrationThreshold.mandatoryMinor).toBe("37500000");
+    });
+
+    it("refuses a request that names no period at all", async () => {
+      const res = await vatGet(new Request(`http://ledger.test/api/ledger/vat?entityId=${ENT}`));
+      expect(res.status).toBe(400);
+    });
+  });
+});
+
+/**
+ * The last hop, which is the one that keeps being missed.
+ *
+ * `registrationThreshold` was computed, tested and correct for as long as it
+ * has existed, and the only thing in the product that read it was the
+ * attention list — which raises "VAT registration is now required", links to
+ * this screen for the figures behind it, and until now sent the reader to a
+ * screen that did not carry them. A capability that is proved by a unit test
+ * and reachable from nothing is not a capability, and no test in this file
+ * could tell the difference, because every one of them called the module
+ * directly.
+ *
+ * So this reads the source of the route and the screen and asks the question a
+ * person would: does the answer get all the way to somebody. It is a weaker
+ * check than rendering the screen and a far stronger one than none.
+ */
+describe("the VAT screen shows what the VAT route serves", () => {
+  const read = (path: string) => {
+    expect(existsSync(path), `${path} is missing`).toBe(true);
+    return readFileSync(path, "utf8");
+  };
+
+  const ROUTE = "src/app/api/ledger/vat/route.ts";
+  const SCREEN = "src/app/(app)/accounting/vat/page.tsx";
+
+  /** The screen and every ledger component it hands work to. */
+  const screenAndParts = () => {
+    const screen = read(SCREEN);
+    const parts = [...screen.matchAll(/from "@\/components\/ledger\/([a-z0-9-]+)"/g)].map((m) => {
+      const base = `src/components/ledger/${m[1]}`;
+      return read(existsSync(`${base}.tsx`) ? `${base}.tsx` : `${base}.ts`);
+    });
+    return [screen, ...parts].join("\n");
+  };
+
+  it("carries the registration threshold from the module to the screen", () => {
+    const get = read(ROUTE).slice(read(ROUTE).indexOf("export async function GET"));
+    expect(get.length).toBeGreaterThan(0);
+    expect(get, "the VAT route no longer serves the registration threshold").toMatch(/registrationThreshold/);
+
+    expect(screenAndParts(), "the VAT screen reads the return but not the threshold beside it")
+      .toMatch(/registrationThreshold/);
+  });
+
+  it("says a figure that was not measured was not measured, rather than printing a nought", () => {
+    // For a registered entity the module returns null for every amount, which
+    // means "the ledger was not read" and not "nothing was supplied". A screen
+    // that renders null as 0.00 turns an unasked question into a false answer.
+    const parts = screenAndParts();
+    expect(parts).toMatch(/totalMinor === null/);
+    expect(parts).toMatch(/not measured/);
+  });
+
+  it("does not restate the Article 10 threshold as a bare dirham figure", () => {
+    /*
+     * `correctionsToFiledPeriods` compares the movement on a filed return
+     * against AED 10,000 in whatever currency the books are kept in, and sets
+     * `currencyDiffers` when those are not the same thing. A screen that
+     * prints "over AED 10,000" beside a figure in another currency asserts a
+     * comparison nobody has made — so the threshold is rendered from the value
+     * the server sent, and the flag is read.
+     */
+    const screen = read(SCREEN);
+    expect(screen).toMatch(/thresholdMinor/);
+    expect(screen).toMatch(/currencyDiffers/);
+    expect(screen, "the screen hard-codes the dirham threshold instead of rendering the one it was sent")
+      .not.toMatch(/AED\s*10,000/);
   });
 });

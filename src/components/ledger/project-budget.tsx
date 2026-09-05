@@ -19,11 +19,18 @@ import { parseAmount, toInput } from "@/lib/ledger/format";
  * revision nobody can see the original of is not a revision — it is a quiet
  * edit, and the consumed percentage jumps overnight with nothing to explain it.
  *
- * The honest limit, stated here and in the panel itself: a project row carries
- * ONE budget. There is no history table behind it, so once this is saved the
- * figure on the left of the comparison is not held anywhere. This panel is the
- * last place both numbers appear together, which is exactly why it prints both,
- * and why the message it hands back names both as well.
+ * The figure it replaces is kept. `ProjectBudgetRevision` holds what the budget
+ * was, what it became, who moved it and why; the row is written inside the same
+ * transaction as the change, and the register hands the list back with the
+ * profitability report, which is what the table under this panel prints. So
+ * this comparison is no longer the last place the two numbers appear together.
+ * It still earns its space for a different reason: the person is agreeing to
+ * the move before it is made, and a consumed percentage that would jump
+ * overnight is better seen now than explained afterwards.
+ *
+ * One limit survives, and the panel states it rather than letting an empty
+ * table be read as "never revised": a revision made before that table existed
+ * overwrote a column and left nothing behind.
  */
 
 /** Truncated toward zero, as projects.ts does, so a share is never overstated. */
@@ -173,10 +180,12 @@ export function ProjectBudgetRevision({ project, busy, onCancel, onRevise }: {
       </div>
 
       <p className="sw-sub mt-3 max-w-[78ch]" data-testid="budget-history-note">
-        A project carries one budget, and this replaces it. There is no revision history behind that column, so once
-        this is saved the figure under &ldquo;as it stands&rdquo; is no longer held anywhere &mdash; this panel is the
-        last place the two appear side by side. Write down what was agreed and by whom where the next person will look
-        for it, because the report will only ever show the figure that survived.
+        A project carries one budget, and this replaces it &mdash; but the figure under &ldquo;as it stands&rdquo; is
+        not lost when it does. Saving writes a revision in the same breath as the change: what it was, what it became,
+        who moved it and the reason you gave, listed below and kept with the job. The reason is required, because it
+        is the one part of this that a later reader cannot work out from the two figures. A budget changed before that
+        history was kept shows nothing for it, so an empty list means no revision was recorded &mdash; not that none
+        was made.
       </p>
     </div>
   );

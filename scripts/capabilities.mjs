@@ -268,7 +268,7 @@ if (process.argv.includes("--check")) {
    * UP. Lower these as they are closed; never raise them.
    */
   const UNREACHED_ENDPOINTS_CEILING = 0;
-  const UNREACHED_OPERATIONS_CEILING = 10;
+  const UNREACHED_OPERATIONS_CEILING = 8;
 
   let failed = 0;
   const ratchet = (n, ceiling, what) => {

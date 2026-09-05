@@ -347,6 +347,30 @@ d("receivables subledger", () => {
     expect(detail.toString()).toBe(ageing.totalMinor);
   });
 
+  it("names the entry that opened the item, not the receipt that part-settled it", async () => {
+    /* The reference is what a statement, a dunning letter and the customer's
+     * own query all quote. The ageing carried the document id and the memo and
+     * not the reference, so every caller that shows one had to go back to the
+     * journal for it — and the credit-control screen, which nets its open items
+     * from this report, showed a blank where the reference goes. */
+    const inv = invoice({ number: "INV-REF" });
+    const opened = await postInvoice({ orgId: ORG, invoice: inv });
+    const receipt = await postReceipt({
+      orgId: ORG, entityId: ENT, invoiceId: inv.id, invoiceNumber: inv.number,
+      paymentId: "pay-ref", receivedOn: "2026-03-20", bankAmountMinor: 40_000,
+    });
+
+    const ageing = await receivablesAgeing({ orgId: ORG, entityId: ENT, asOf: new Date("2026-03-31") });
+    const open = ageing.open.find((o) => o.sourceId === inv.id)!;
+
+    expect(open.reference).toBe(opened.reference);
+    expect(open.reference.startsWith("SI-")).toBe(true);
+    // Not the receipt's own posting: the item is the invoice's, and it is the
+    // invoice the customer is being asked about.
+    expect(open.reference).not.toBe(receipt.reference);
+    expect(open.outstandingMinor).toBe("65000");
+  });
+
   it("ages an old invoice into the right bucket", async () => {
     const old = invoice({ number: "INV-OLD", issueDate: "2026-01-05", supplyDate: "2026-01-05" });
     await postInvoice({ orgId: ORG, invoice: old });

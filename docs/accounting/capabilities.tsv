@@ -20,7 +20,6 @@
 # product came to hold a complete, tested, routed sales and purchase ledger
 # that no screen called — eight capabilities added to the count and to nothing
 # else. `--check` ratchets on both figures, so they may fall and may not rise.
-#
 operation	allowance	ratePercent
 operation	allowance	normaliseRates
 operation	allowance	provisionMatrix

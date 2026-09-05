@@ -66,9 +66,10 @@ export type InboundDecisionRecord = InboundDecision;
  * optional on the domain type and required here — code holding an
  * `InboundRecord` is holding something this module wrote.
  *
- * All four are server-owned — see the note in the handoff about pinning them in
- * the store route's sanitizer, which currently lets a tenant write this store
- * freely.
+ * All four are server-owned, and the store route's sanitizer holds them to it:
+ * a client posting over an inbound row has the stored one handed back to it
+ * with nothing taken from the body but `buyerAction`, and not even that once a
+ * decision has been recorded.
  */
 export interface InboundRecord extends InboundDoc {
   /** The gateway's reference for the DELIVERY (not for any Transmission of ours). */
@@ -549,16 +550,16 @@ export async function recordInboundDecision(
 
   const updated: InboundRecord = {
     ...record,
-    // `buyerAction` is what the existing screen and the shell's badge count read.
-    //
-    // `InboundDoc.buyerAction` now HAS a REJECTED member, and this line should
-    // be writing it: a rejection is an answer the supplier is given, a dispute
-    // is a conversation still open with them. It still writes DISPUTED because
-    // two things outside this module name the old set and have to move in the
-    // same commit — the `BUYER_ACTIONS` allow-list in the store route, which
-    // silently discards any value not in it, and the receiving tests that
-    // assert DISPUTED today.
-    buyerAction: input.outcome === "REJECTED" ? "DISPUTED" : "ACKNOWLEDGED",
+    // `buyerAction` is what the existing screen and the shell's badge count
+    // read, and a refusal has its own member there rather than borrowing the
+    // one next to it. A rejection is an answer: the document is refused, the
+    // reason above travels back with it, and the supplier's remedy is to issue
+    // a corrected one. A dispute is a conversation still open about a document
+    // that stands, and it settles in an email rather than in a receipt. This
+    // wrote DISPUTED for as long as that was the only member InboundDoc had,
+    // which told a reader of the inbox that a supplier was owed a reply when
+    // what they were owed was a new invoice.
+    buyerAction: input.outcome === "REJECTED" ? "REJECTED" : "ACKNOWLEDGED",
     decision,
   };
   await putRecord(orgId, "inbound", updated);
@@ -570,10 +571,12 @@ export async function recordInboundDecision(
  *
  * This sets a marker and nothing else — no document is created and nothing is
  * sent anywhere, which is why the screen says so in those words. It lives on
- * the server rather than as a client store write so that the browser never
- * round-trips the whole record: `/api/store/inbound` accepts whatever a client
- * posts, and a client that re-posts a record it holds can flip the fields this
- * module owns, `decision.transmitted` first among them.
+ * the server rather than as a client store write because the refusal below is
+ * a rule about the document and not a preference of the screen's: a rejected
+ * document is not taken into the books, and a browser writing the marker for
+ * itself through `/api/store/inbound` would walk straight past that. The store
+ * route's sanitizer closes the same door from its side — it pins `buyerAction`
+ * to the stored value once a rejection has been recorded.
  */
 export async function markInboundExported(orgId: string, id: string): Promise<DecisionOutcome> {
   const record = await getRecord<InboundRecord>(orgId, "inbound", id);

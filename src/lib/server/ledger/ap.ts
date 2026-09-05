@@ -345,6 +345,14 @@ export async function postSupplierPayment(opts: {
 export interface OpenItem {
   sourceId: string;
   memo: string;
+  /**
+   * The journal reference of the entry that opened the item — series and
+   * number, the way it is quoted everywhere else. The receivables ageing
+   * carries the same field for the same reason: a screen or a dunning letter
+   * that names an open item has to be able to say which journal it came from,
+   * and the netting loop already holds the entry that opened it.
+   */
+  reference: string;
   /** The day the document was raised. */
   date: string;
   /** The day it falls due, where the document carried terms. */
@@ -431,12 +439,20 @@ export async function payablesAgeing(opts: { orgId: string; entityId: string; as
       entry: { orgId: opts.orgId, status: { in: ["posted", "reversed"] }, entryDate: { lte: asOf } },
     },
     include: {
-      entry: { select: { entryDate: true, dueDate: true, sourceId: true, settlesId: true, sourceType: true, memo: true, source: true } },
+      entry: {
+        select: {
+          entryDate: true, dueDate: true, sourceId: true, settlesId: true,
+          sourceType: true, memo: true, source: true, series: true, number: true,
+        },
+      },
     },
     orderBy: { entry: { entryDate: "asc" } },
   });
 
-  const byDoc = new Map<string, { memo: string; date: Date; due: Date | null; outstanding: bigint; opened: boolean }>();
+  const byDoc = new Map<
+    string,
+    { memo: string; reference: string; date: Date; due: Date | null; outstanding: bigint; opened: boolean }
+  >();
   for (const l of lines) {
     // Line-level settlement first: one batch payment entry discharges several
     // bills, and the entry-level column can only name one of them.
@@ -445,9 +461,22 @@ export async function payablesAgeing(opts: { orgId: string; entityId: string; as
     const prev = byDoc.get(key);
     if (prev) {
       prev.outstanding += l.functionalAmountMinor;
-      if (opensItem && !prev.opened) { prev.memo = l.entry.memo ?? prev.memo; prev.date = l.entry.entryDate; prev.due = l.entry.dueDate; prev.opened = true; }
+      if (opensItem && !prev.opened) {
+        prev.memo = l.entry.memo ?? prev.memo;
+        prev.reference = `${l.entry.series}-${l.entry.number}`;
+        prev.date = l.entry.entryDate;
+        prev.due = l.entry.dueDate;
+        prev.opened = true;
+      }
     } else {
-      byDoc.set(key, { memo: l.entry.memo ?? "", date: l.entry.entryDate, due: l.entry.dueDate, outstanding: l.functionalAmountMinor, opened: opensItem });
+      byDoc.set(key, {
+        memo: l.entry.memo ?? "",
+        reference: `${l.entry.series}-${l.entry.number}`,
+        date: l.entry.entryDate,
+        due: l.entry.dueDate,
+        outstanding: l.functionalAmountMinor,
+        opened: opensItem,
+      });
     }
   }
 
@@ -495,7 +524,7 @@ export async function payablesAgeing(opts: { orgId: string; entityId: string; as
     if (daysToMaturity === null) undatedItems += 1;
 
     open.push({
-      sourceId, memo: row.memo,
+      sourceId, memo: row.memo, reference: row.reference,
       date: row.date.toISOString().slice(0, 10),
       dueDate: row.due ? row.due.toISOString().slice(0, 10) : null,
       outstandingMinor: owed.toString(),

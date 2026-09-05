@@ -1,5 +1,21 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import { PrismaClient } from "@prisma/client";
+
+/**
+ * Who is signed in for the store-route calls at the foot of this file.
+ *
+ * Hoisted because `vi.mock` is. `requireWritableSession` reads the
+ * impersonation cookie, and `cookies()` outside a request throws — the seat is
+ * the whole of what those calls need from a session.
+ */
+const seat = vi.hoisted(() => ({ orgId: "t-org-inbound", userId: "t-user-inbound" }));
+
+vi.mock("@/lib/server/org-status", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/server/org-status")>();
+  return { ...actual, requireWritableSession: async () => ({ orgId: seat.orgId, userId: seat.userId }) };
+});
+
+import { POST as storePost } from "@/app/api/store/[store]/route";
 import { mockGateway } from "@/lib/gateway/mock-gateway";
 import { PINT_AE, type GatewayEvent, type InboundDocument } from "@/lib/gateway/port";
 import { SIMULATED_SEND_NOTE } from "@/lib/gateway/disclosure";
@@ -74,6 +90,22 @@ async function sampleEvent(): Promise<Extract<GatewayEvent, { kind: "DOCUMENT_RE
 async function inboundRows(orgId: string): Promise<InboundRecord[]> {
   const rows = await db.record.findMany({ where: { orgId, store: "inbound" } });
   return rows.map((r) => JSON.parse(r.data) as InboundRecord);
+}
+
+/** One delivered document, taken through the receiving pipeline as the webhook does. */
+async function received(): Promise<InboundRecord> {
+  const arrival = await receiveInboundDocument(await sampleEvent());
+  if (!arrival.doc) throw new Error(arrival.reason ?? "nothing arrived");
+  return arrival.doc;
+}
+
+/** POST a record onto the inbound store the way the browser data layer does. */
+async function storeWrite(body: unknown) {
+  const res = await storePost(
+    new Request("http://localhost/api/store/inbound", { method: "POST", body: JSON.stringify(body) }),
+    { params: Promise.resolve({ store: "inbound" }) },
+  );
+  return { status: res.status, body: (await res.json()) as { error?: string } };
 }
 
 describe("reading an arriving document", () => {
@@ -276,12 +308,6 @@ d("accepting and rejecting", () => {
     await db.record.deleteMany({ where: { orgId: ORG, store: { in: ["inbound", "notifications"] } } });
   });
 
-  async function received(): Promise<InboundRecord> {
-    const arrival = await receiveInboundDocument(await sampleEvent());
-    if (!arrival.doc) throw new Error(arrival.reason ?? "nothing arrived");
-    return arrival.doc;
-  }
-
   it("records a rejection with its reason and never claims the supplier was told", async () => {
     const doc = await received();
     const outcome = await recordInboundDecision(ORG, doc.id, {
@@ -291,7 +317,13 @@ d("accepting and rejecting", () => {
     });
 
     expect(outcome.ok).toBe(true);
-    expect(outcome.doc?.buyerAction).toBe("DISPUTED");
+    // Not DISPUTED, which is what this wrote while that was the only member
+    // `InboundDoc.buyerAction` had. A rejection is an answer the supplier is
+    // given and their remedy is a corrected document; a dispute is a
+    // conversation still open about a document that stands, and it settles in
+    // an email. Recording one as the other misstates which of those the
+    // supplier is owed.
+    expect(outcome.doc?.buyerAction).toBe("REJECTED");
     const decision = outcome.doc?.decision;
     expect(decision?.outcome).toBe("REJECTED");
     expect(decision?.reason).toBe("The goods on line 2 were never delivered.");
@@ -372,12 +404,96 @@ d("accepting and rejecting", () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.status).toBe(409);
     const stored = await inboundRows(ORG);
-    expect(stored[0].buyerAction).toBe("DISPUTED");
+    expect(stored[0].buyerAction).toBe("REJECTED");
   });
 
   it("does not decide on a document that is not in this tenant's inbox", async () => {
     const outcome = await recordInboundDecision(ORG, "in_nothing", { outcome: "ACCEPTED", actor: "t-user-inbound" });
     expect(outcome.ok).toBe(false);
     expect(outcome.status).toBe(404);
+  });
+});
+
+/*
+ * The store route, from the other side of the same record.
+ *
+ * `ar.test.ts` proves the sanitizer pins the provenance of an arrival; these
+ * are about the one field it does take from the body, now that `buyerAction`
+ * has a member the recipient does not own. A refusal is not a state a client
+ * gets to be in: it is written beside a decision the server recorded and, on a
+ * live driver, sent — and the prize for being able to write it by hand is a
+ * business that can show it rejected a supplier's invoice with nothing behind
+ * the claim.
+ */
+d("what a client may write onto an arrival it holds", () => {
+  beforeAll(async () => {
+    await wipe();
+    await seedEntity(ORG, ENT, PID);
+    seat.orgId = ORG;
+  });
+  afterAll(async () => {
+    await wipe();
+    await db.$disconnect();
+  });
+  beforeEach(async () => {
+    await db.record.deleteMany({ where: { orgId: ORG, store: { in: ["inbound", "notifications"] } } });
+  });
+
+  it("takes the answers the recipient owns", async () => {
+    const doc = await received();
+
+    // A dispute is one of them: it is a conversation the recipient opens about
+    // a document that stands, and it claims nothing about the network.
+    const { status } = await storeWrite({ ...doc, buyerAction: "DISPUTED" });
+
+    expect(status).toBe(200);
+    const stored = await inboundRows(ORG);
+    expect(stored[0].buyerAction).toBe("DISPUTED");
+    expect(stored[0].decision).toBeUndefined();
+  });
+
+  it("will not take a refusal from a client, only from the decision that made one", async () => {
+    const doc = await received();
+
+    // The forgery this closes: the marker of a refusal, with a decision beside
+    // it saying the supplier was told, on a row no decision was ever made on.
+    const { status } = await storeWrite({
+      ...doc,
+      buyerAction: "REJECTED",
+      decision: {
+        outcome: "REJECTED", reason: "Never delivered", decidedAt: "2026-09-02T00:00:00.000Z",
+        decidedBy: "t-user-inbound", transmitted: true, simulated: false, receiptRef: "REC-INVENTED",
+      },
+    });
+
+    expect(status).toBe(200);
+    const stored = await inboundRows(ORG);
+    expect(stored[0].buyerAction).toBe("NONE");
+    expect(stored[0].decision).toBeUndefined();
+  });
+
+  it("will not let a client file a document it has refused, or unsay the refusal", async () => {
+    const doc = await received();
+    await recordInboundDecision(ORG, doc.id, {
+      outcome: "REJECTED", reason: "The goods were never delivered.", actor: "t-user-inbound",
+    });
+
+    // `markInboundExported` refuses this outright; posting the marker straight
+    // onto the record is the same act by the route that has no such rule of its
+    // own, so the rule lives in the sanitizer as well.
+    const filed = await storeWrite({ ...doc, buyerAction: "EXPORTED" });
+    expect(filed.status).toBe(200);
+    expect((await inboundRows(ORG))[0].buyerAction).toBe("REJECTED");
+
+    // And the answer the supplier was given is not softened into an
+    // acknowledgement by the screen that shows it.
+    const softened = await storeWrite({ ...doc, buyerAction: "ACKNOWLEDGED" });
+    expect(softened.status).toBe(200);
+    const stored = await inboundRows(ORG);
+    expect(stored[0].buyerAction).toBe("REJECTED");
+    // The decision, and the one field on it that claims something about the
+    // outside world, stand as the server left them.
+    expect(stored[0].decision?.outcome).toBe("REJECTED");
+    expect(stored[0].decision?.transmitted).toBe(false);
   });
 });

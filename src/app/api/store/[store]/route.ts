@@ -36,8 +36,18 @@ const SERVER_LIFECYCLE = new Set(["QUEUED", "SENDING", "SENT", "DELIVERED", "COM
  */
 const CLIENT_LIFECYCLE = new Set(["DRAFT", "CANCELLED"]);
 
-/** The four answers `InboundDoc.buyerAction` has. Anything else is not a state. */
-const BUYER_ACTIONS = new Set(["NONE", "ACKNOWLEDGED", "EXPORTED", "DISPUTED"]);
+/**
+ * The answers a recipient may give for themselves. Anything else is not a state.
+ *
+ * `InboundDoc.buyerAction` has a fifth member, REJECTED, and it is deliberately
+ * missing here. Since `recordInboundDecision` began writing it, that member
+ * means the document was refused and — on a live driver — the supplier was told
+ * so; it belongs to a decision the server recorded and transmitted, not to a
+ * field a client may set on a row it holds. DISPUTED stays, because a dispute
+ * is a conversation the recipient opens about a document that stands and claims
+ * nothing about the network.
+ */
+const CLIENT_BUYER_ACTIONS = new Set(["NONE", "ACKNOWLEDGED", "EXPORTED", "DISPUTED"]);
 
 function sanitizeRecord(store: string, body: Record<string, unknown>, prev: Record<string, unknown> | null): Record<string, unknown> {
   const clean = { ...body };
@@ -59,12 +69,21 @@ function sanitizeRecord(store: string, body: Record<string, unknown>, prev: Reco
      * to say and claims nothing about the network. `prev` is never null: POST
      * refuses a create on this store, because an arrival nobody delivered is
      * the forgery in its purest form.
+     *
+     * Once a rejection has been recorded even that field is the server's. The
+     * marker is then the decision's own, `markInboundExported` refuses to take
+     * a refused document into the books, and a client posting EXPORTED — or
+     * ACKNOWLEDGED, over a refusal the supplier has already been sent — would
+     * walk past that refusal and leave the row saying something the decision
+     * beside it contradicts.
      */
     const asked = String(body.buyerAction ?? "");
+    const refused = (prev?.decision as { outcome?: unknown } | undefined)?.outcome === "REJECTED";
     return {
       ...(prev ?? {}),
       id: body.id,
-      buyerAction: BUYER_ACTIONS.has(asked) ? asked : (prev?.buyerAction ?? "NONE"),
+      buyerAction:
+        !refused && CLIENT_BUYER_ACTIONS.has(asked) ? asked : (prev?.buyerAction ?? "NONE"),
     };
   }
 

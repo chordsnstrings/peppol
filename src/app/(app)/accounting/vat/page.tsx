@@ -15,6 +15,7 @@ import {
   type FilingToRecord,
   type OutstandingPeriod,
 } from "@/components/ledger/vat-filing";
+import { ThresholdPanel, type ThresholdRead } from "@/components/ledger/vat-threshold";
 
 interface Box { box: string; label: string; amountMinor: string; vatMinor: string | null; adjustmentMinor: string | null }
 interface Outside { taxCode: string; label: string; amountMinor: string; note: string }
@@ -31,6 +32,12 @@ interface Ret {
   reconciliation: { outputVatPerLedgerMinor: string; inputVatPerLedgerMinor: string; outputMatches: boolean; inputMatches: boolean };
   warnings: string[];
   voluntaryDisclosure: VoluntaryDisclosure;
+  /**
+   * Whether this entity has to be registered at all — measured as at today
+   * rather than as at the period on screen, because Article 13 tests the
+   * previous twelve months on the day the question is asked.
+   */
+  registrationThreshold: ThresholdRead;
 }
 
 interface VoluntaryDisclosure {
@@ -250,6 +257,11 @@ export default function VatReturnPage() {
               )
             }
           />
+          {/* Under the registration, because "must I be registered" comes before
+              "which periods do I file" — and it arrives with the return rather
+              than with the periods, so it appears a moment later than the panel
+              above it. */}
+          {data && <ThresholdPanel t={data.registrationThreshold} today={today} />}
           <ReturnsPanel
             registered={periodData.outstanding.registered}
             note={periodData.outstanding.note}
@@ -273,7 +285,7 @@ export default function VatReturnPage() {
         <>
           <TaxPeriodPanel period={data.taxPeriod} from={data.periodFrom} to={data.periodTo} />
 
-          <DisclosurePanel vd={data.voluntaryDisclosure} currency={data.currency} />
+          <DisclosurePanel vd={data.voluntaryDisclosure} currency={data.currency} today={today} />
 
           <div className="grid gap-4 lg:grid-cols-2">
             <BoxTable
@@ -354,14 +366,25 @@ export default function VatReturnPage() {
 }
 
 /**
- * Which tax period the figures are actually for.
+ * Twenty business days on from a day, counting Monday to Friday.
  *
- * A return is filed for a tax period the FTA assigned, not for a span of dates
- * somebody picked off a calendar. Where the registration is recorded this says
- * which period, when it falls due and whether a filing has been recorded
- * against it; where it is not, it says that too rather than letting the dates
- * in the picker pass for a tax period.
+ * The UAE working week has ended on Friday since January 2022, so a business
+ * day is a weekday. Public holidays are not in this ledger and are not guessed
+ * at: they only ever push a deadline later, which makes the day below the
+ * earliest it can fall and never the latest — the safe direction for a date
+ * somebody is going to act on.
  */
+const DISCLOSURE_BUSINESS_DAYS = 20;
+function businessDaysAfter(day: string, count: number): string {
+  const d = new Date(`${day}T00:00:00Z`);
+  for (let left = count; left > 0; ) {
+    d.setUTCDate(d.getUTCDate() + 1);
+    const weekday = d.getUTCDay();
+    if (weekday !== 0 && weekday !== 6) left--;
+  }
+  return d.toISOString().slice(0, 10);
+}
+
 /**
  * Corrections made in this period to returns already filed.
  *
@@ -377,7 +400,7 @@ export default function VatReturnPage() {
  * cannot start the twenty-day clock. Guessing here would be wrong in the
  * direction that costs somebody a penalty.
  */
-function DisclosurePanel({ vd, currency }: { vd: VoluntaryDisclosure; currency: string }) {
+function DisclosurePanel({ vd, currency, today }: { vd: VoluntaryDisclosure; currency: string; today: string }) {
   if (vd.corrections.length === 0) return null;
   const over = vd.byPeriod.some((p) => p.overThreshold);
 
@@ -410,9 +433,13 @@ function DisclosurePanel({ vd, currency }: { vd: VoluntaryDisclosure; currency: 
                     <Figure minor={p.netMinor} currency={currency} zero="zero" />
                   </td>
                   <td>
+                    {/* The threshold is named once, below the table, as the
+                        dirham figure the server sent. Repeating it in every row
+                        of a book kept in another currency would state a
+                        comparison nobody has made. */}
                     {p.overThreshold
-                      ? <span className="sw-chip sw-chip-warn">over AED 10,000</span>
-                      : <span className="sw-sub">under the threshold</span>}
+                      ? <span className="sw-chip sw-chip-warn">over the threshold</span>
+                      : <span className="sw-sub">under it</span>}
                   </td>
                 </tr>
               ))}
@@ -421,10 +448,23 @@ function DisclosurePanel({ vd, currency }: { vd: VoluntaryDisclosure; currency: 
         </div>
 
         {over && (
-          <p className="sw-sub mt-2" style={{ maxWidth: "80ch" }}>
-            A correction above AED 10,000 to a filed return is a voluntary disclosure within 20 business days of
-            becoming aware of it, not a line on the next return. Below the threshold it goes on the next return.
-            Which of these is an error and which is a credit note is a judgement nobody here can make for you.
+          <p className="sw-sub mt-2" style={{ maxWidth: "80ch" }} data-testid="disclosure-deadline">
+            A correction above{" "}
+            <Figure minor={vd.thresholdMinor} currency="AED" colour={false} /> to a filed return is a voluntary
+            disclosure, not a line on the next return; below the threshold it goes on the next return.
+            {vd.currencyDiffers && (
+              <>
+                {" "}That threshold is a dirham figure and these books are kept in {currency}, so the test in the
+                last column has compared {currency} amounts against it directly — work the movement out in dirhams
+                before acting on this.
+              </>
+            )}{" "}
+            Article 10 of Federal Decree-Law 28/2022 allows {DISCLOSURE_BUSINESS_DAYS} business days from the day
+            you became aware of the error. Nothing here knows when that day was. If it is today, the disclosure is
+            due by <strong>{businessDaysAfter(today, DISCLOSURE_BUSINESS_DAYS)}</strong> — counting Mondays to
+            Fridays and taking no account of the FTA&rsquo;s public holidays, which can only push it later. If you
+            became aware of it earlier, that date is earlier too. Which of these is an error and which is a credit
+            note is a judgement nobody here can make for you.
           </p>
         )}
 
@@ -467,6 +507,15 @@ function DisclosurePanel({ vd, currency }: { vd: VoluntaryDisclosure; currency: 
   );
 }
 
+/**
+ * Which tax period the figures are actually for.
+ *
+ * A return is filed for a tax period the FTA assigned, not for a span of dates
+ * somebody picked off a calendar. Where the registration is recorded this says
+ * which period, when it falls due and whether a filing has been recorded
+ * against it; where it is not, it says that too rather than letting the dates
+ * in the picker pass for a tax period.
+ */
 function TaxPeriodPanel({ period, from, to }: { period: TaxPeriod | null; from: string; to: string }) {
   if (!period) {
     return (

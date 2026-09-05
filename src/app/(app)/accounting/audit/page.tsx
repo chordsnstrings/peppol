@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import Link from "next/link";
 import { prisma } from "@/lib/server/prisma";
 import { getSession } from "@/lib/server/session";
@@ -34,6 +35,23 @@ const one = (s: Search, k: string) => {
 
 const DAY = new Intl.DateTimeFormat("en-GB", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
 const day = (d: Date) => DAY.format(d);
+
+/**
+ * An entry is two rows: the fields, and the sentence they add up to.
+ *
+ * `storyOf` composes the provenance into the sentence somebody actually asks
+ * for — who posted it, from what document, on what date, what it settles, what
+ * it reverses, what reversed it, what evidence came with it — and it was
+ * squeezed into the last of eight columns, off the right-hand edge of any
+ * screen narrower than a desk. A sentence in a column that has to be scrolled
+ * to is a sentence nobody reads.
+ *
+ * So the narration runs full width beneath the row it belongs to, the way a
+ * journal narration always has. The hairline goes under the PAIR rather than
+ * between them: they are one entry read two ways, and a rule between them would
+ * say they were two.
+ */
+const BOUND = { borderBottom: "none" } as const;
 
 /**
  * Machine-posted entries are marked twice over: the chip carries the word
@@ -166,6 +184,9 @@ export default async function AuditTrailPage({ searchParams }: { searchParams: P
   // silently goes nowhere.
   const onPage = new Set(entries.map((e) => e.id));
 
+  // Entries that have not been posted at all — see the note under the table.
+  const drafts = entries.filter((e) => e.status === "draft").length;
+
   return (
     <>
       {head}
@@ -249,7 +270,9 @@ export default async function AuditTrailPage({ searchParams }: { searchParams: P
         <Panel className="overflow-hidden">
           <div className="sw-scroll">
             <table className="sw-table">
-              <caption className="sr-only">Posted entries with their provenance, newest first</caption>
+              <caption className="sr-only">
+                Posted entries with their provenance, newest first, each followed by the same entry in a sentence
+              </caption>
               <thead>
                 <tr>
                   <th style={{ width: "8rem" }}>Reference</th>
@@ -258,49 +281,56 @@ export default async function AuditTrailPage({ searchParams }: { searchParams: P
                   <th className="hidden md:table-cell" style={{ width: "10rem" }}>Source</th>
                   <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Amount</th>
                   <th style={{ width: "5rem" }}>Docs</th>
-                  <th style={{ width: "6rem" }}>Status</th>
-                  <th>What happened</th>
+                  <th>Status</th>
                 </tr>
               </thead>
               <tbody>
                 {entries.map((e) => (
-                  <tr key={e.id} id={`entry-${e.id}`} data-testid={`entry-${e.reference}`} data-machine={e.machinePosted ? "true" : "false"}>
-                    <td className="sw-code">{e.reference}</td>
-                    <td>{day(e.entryDate)}</td>
-                    <td><ActorChips e={e} /></td>
-                    <td className="hidden md:table-cell" style={{ color: "var(--sw-fg-muted)" }}>
-                      {e.source}
-                      {e.sourceType && (
-                        <div className="sw-code" style={{ fontSize: "0.6875rem" }}>
-                          {e.sourceType.toLowerCase().replace(/_/g, " ")} {e.sourceId ?? ""}
-                        </div>
-                      )}
-                    </td>
-                    <td className="sw-num">
-                      <Figure minor={e.amountMinor.toString()} currency={e.currency} colour={false} />
-                    </td>
-                    <td>
-                      {e.attachments === 0 ? (
-                        <span className="sw-zero">–</span>
-                      ) : (
-                        <span className="sw-chip" title={`${e.attachments} document(s) attached`}>{e.attachments}</span>
-                      )}
-                    </td>
-                    <td><StatusChip status={e.status} /></td>
-                    <td>
-                      {e.story}
-                      {(e.reversedBy || e.reversalOf) && (
-                        <div className="mt-0.5">
-                          {e.reversedBy && (
-                            <ReversalLink label="Reversed by" ref_={e.reversedBy} onPage={onPage} />
-                          )}
-                          {e.reversalOf && (
-                            <ReversalLink label="Reverses" ref_={e.reversalOf} onPage={onPage} />
-                          )}
-                        </div>
-                      )}
-                    </td>
-                  </tr>
+                  <Fragment key={e.id}>
+                    <tr id={`entry-${e.id}`} data-testid={`entry-${e.reference}`} data-machine={e.machinePosted ? "true" : "false"}>
+                      <td className="sw-code" style={BOUND}>{e.reference}</td>
+                      <td style={BOUND}>{day(e.entryDate)}</td>
+                      <td style={BOUND}><ActorChips e={e} /></td>
+                      <td className="hidden md:table-cell" style={{ ...BOUND, color: "var(--sw-fg-muted)" }}>
+                        {e.source}
+                        {e.sourceType && (
+                          <div className="sw-code" style={{ fontSize: "0.6875rem" }}>
+                            {e.sourceType.toLowerCase().replace(/_/g, " ")} {e.sourceId ?? ""}
+                          </div>
+                        )}
+                      </td>
+                      <td className="sw-num" style={BOUND}>
+                        <Figure minor={e.amountMinor.toString()} currency={e.currency} colour={false} />
+                      </td>
+                      <td style={BOUND}>
+                        {e.attachments === 0 ? (
+                          <span className="sw-zero">–</span>
+                        ) : (
+                          <span className="sw-chip" title={`${e.attachments} document(s) attached`}>{e.attachments}</span>
+                        )}
+                      </td>
+                      <td style={BOUND}><StatusChip status={e.status} /></td>
+                    </tr>
+                    <tr>
+                      <td
+                        colSpan={7}
+                        style={{ height: "auto", paddingBottom: "0.45rem", color: "var(--sw-fg-muted)" }}
+                        data-testid={`story-${e.reference}`}
+                      >
+                        {e.story}
+                        {(e.reversedBy || e.reversalOf) && (
+                          <span className="ms-2">
+                            {e.reversedBy && (
+                              <ReversalLink label="Reversed by" ref_={e.reversedBy} onPage={onPage} />
+                            )}
+                            {e.reversalOf && (
+                              <ReversalLink label="Reverses" ref_={e.reversalOf} onPage={onPage} />
+                            )}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -308,7 +338,20 @@ export default async function AuditTrailPage({ searchParams }: { searchParams: P
           <p className="sw-sub px-3 py-2" style={{ borderTop: "1px solid var(--sw-line)" }}>
             Showing {entries.length} {entries.length === 1 ? "entry" : "entries"}
             {entries.length === limit ? " — the page limit, so there may be more" : ""}. A posted entry is never edited,
-            so everything here is what was recorded at the time.
+            so everything posted here is what was recorded at the time.
+            {/* The trail is not filtered by status, on purpose: an entry
+                somebody left in draft is part of what happened. But a draft can
+                still be changed, so the immutability above is not true of it,
+                and a sentence that claimed otherwise for the whole page would
+                be false in exactly the rows an auditor is looking at. */}
+            {drafts > 0 && (
+              <>
+                {" "}
+                {drafts === 1 ? "One of them is" : `${drafts} of them are`} still draft: a draft is not in the books,
+                is on no statement and no return, and can still be changed — so it is the one thing here that is not
+                yet a record of anything.
+              </>
+            )}
           </p>
         </Panel>
       )}

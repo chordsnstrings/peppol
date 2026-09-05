@@ -118,11 +118,23 @@ describe("the sales-order editor draws the line where the subledger draws it", (
     expect(screen).toEqual(server);
   });
 
-  it("refuses to cut a line below what has already been invoiced", () => {
+  it("refuses to cut a line below whichever of invoiced and delivered is binding", () => {
     const editor = read(ORDER_EDITOR);
-    // The comparison itself, in BigInt. `invoicedMilli` is a quantity in
-    // thousandths and a float would lose the edge exactly where it matters.
-    expect(editor).toContain("qty < invoiced");
+    // The editor first refused on `invoicedMilli` alone, because that was all
+    // the subledger refused on and all `orderDetail` carried. Both halves have
+    // moved: the server refuses below the DELIVERED quantity too, and the line
+    // now arrives with `deliveredMilli` on it. A browser still refusing on the
+    // invoiced figure alone lets somebody type a number the server will reject,
+    // which is the one thing this component exists to prevent.
+    expect(editor).toContain("deliveredMilli");
+    expect(editor).toContain("floorOf");
+    // The comparison itself, in BigInt. A quantity is in thousandths and a
+    // float would lose the edge exactly where it matters.
+    expect(editor).toMatch(/qty < floor\.milli/);
+    // And it must say WHICH of the two is binding, because somebody told only
+    // that goods have gone will credit nothing, and somebody told only that an
+    // invoice exists will credit it and find the stock still out.
+    expect(editor).toContain("binding");
     expect(editor).toMatch(/cannot be taken off the order/);
   });
 
@@ -202,12 +214,21 @@ describe("a project budget can be revised, and the figure it replaces is shown",
     expect(panel).toContain("consumed-after");
   });
 
-  it("says that the figure it replaces is not kept anywhere", () => {
-    // A project row carries one budget and there is no history behind it.
-    // Implying otherwise would be a reassurance the schema cannot honour.
+  it("says the figure it replaces is kept, and what an empty list means", () => {
+    // The panel first shipped saying no history was kept, because a project row
+    // carried one budget column and implying otherwise would have been a
+    // reassurance the schema could not honour. `ProjectBudgetRevision` now
+    // holds it, written in the same transaction as the change — so the sentence
+    // denying it became the reassurance, pointing the wrong way, sitting
+    // directly above the history table.
     const panel = read("src/components/ledger/project-budget.tsx");
     expect(panel).toContain("budget-history-note");
-    expect(panel).toMatch(/no revision history/);
+    expect(panel).not.toMatch(/no revision history/);
+    expect(panel).toMatch(/writes a revision in the same breath as the change/);
+    // The one thing an empty list must not be read as. A revision made before
+    // the table existed left nothing behind, so "nothing recorded" and "never
+    // revised" are different facts and the note has to separate them.
+    expect(panel).toMatch(/no revision was recorded/);
   });
 
   it("parses the budget with the ledger's own parser rather than a float", () => {
