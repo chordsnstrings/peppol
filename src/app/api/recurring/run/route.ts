@@ -31,12 +31,37 @@ function nextNumber(entity: Entity, seq: number): string {
  * from a bad import, or a clock — would otherwise raise hundreds of invoices
  * and consume hundreds of numbers before anybody saw it. It stops at the cap
  * and says how many are still owed rather than silently doing part of the job.
+ *
+ * **Who is running it.** Somebody pressed a button to get here —
+ * `requireWritableSession` names them — so this is an attended run, and two
+ * things follow. The person goes to the send pipeline as the actor, because an
+ * autosend finalises the draft it just raised and finalising is where the
+ * customer's credit limit is checked, and a refusal nobody is attached to
+ * cannot be answered. And the body may carry a reason to send over such a
+ * refusal, which the pipeline takes only after checking the grant that releases
+ * credit holds against that entity. One reason covers every document this run
+ * raises, so it has to be one that is true of all of them.
+ *
+ * A document refused on an earlier run is not reachable from here: this raises
+ * invoices for periods that have fallen due and never revisits the drafts it
+ * left behind. Those are sent from their own screen — which is why the refusals
+ * come back with invoice ids and numbers rather than as a count.
+ *
+ * The nightly sweep is the other case and has no person behind it at all. It
+ * cannot override and must not be able to, because an override nobody can be
+ * held to is not an override; what it owes instead is a report that says a
+ * refusal happened, which `/api/cron/tenant-work` gives.
  */
 const MAX_CATCH_UP = 24;
 
-export async function POST() {
+export async function POST(req: Request) {
   try {
-    const { orgId } = await requireWritableSession();
+    const { orgId, userId } = await requireWritableSession();
+    // A run carries no body until somebody means to send over a credit
+    // refusal, so an empty one is the ordinary case rather than a malformed
+    // request.
+    const body = (await req.json().catch(() => ({}))) as { creditOverrideReason?: string };
+    const creditOverrideReason = body.creditOverrideReason?.trim() || null;
     const templates = await listRecords<RecurringTemplate>(orgId, "recurring");
     const entities = await listRecords<Entity>(orgId, "entities");
     const entityById = new Map(entities.map((e) => [e.id, e]));
@@ -46,6 +71,11 @@ export async function POST() {
     const nowIso = new Date().toISOString();
     /** Templates still behind after the cap, and by how many periods. */
     const stillBehind: { id: string; periods: number }[] = [];
+    /* Autosends that did not go, each with the reason the pipeline gave. A run
+     * that reported only "generated 4, sent 1" left the other three as drafts
+     * with the explanation thrown away, and a credit refusal read exactly like
+     * a template that was not set to autosend. */
+    const notSent: { invoiceId: string; number: string; error: string }[] = [];
 
     for (const t of templates) {
       if (!t.active || !isDue(t.nextRunDate)) continue;
@@ -88,8 +118,18 @@ export async function POST() {
         raised++;
 
         if (t.autoSend) {
-          const outcome = await runSendPipeline(orgId, invoice.id);
+          const outcome = await runSendPipeline(orgId, invoice.id, {
+            actorId: userId,
+            creditOverrideReason,
+          });
           if (outcome.ok && outcome.invoice?.lifecycleStatus !== "DRAFT" && !outcome.blocked) sent++;
+          if (!outcome.ok) {
+            notSent.push({
+              invoiceId: invoice.id,
+              number,
+              error: outcome.error ?? "The send pipeline refused it and gave no reason.",
+            });
+          }
         }
 
         runDate = advanceDate(runDate, t.cadence);
@@ -119,6 +159,14 @@ export async function POST() {
     return json({
       generated,
       sent,
+      ...(notSent.length
+        ? {
+            notSent,
+            notSentNote:
+              `${notSent.length} invoice${notSent.length === 1 ? " was" : "s were"} raised and not sent. ` +
+              `Each is a draft on its own screen, where the reason below can be answered.`,
+          }
+        : {}),
       ...(stillBehind.length
         ? {
             stillBehind,

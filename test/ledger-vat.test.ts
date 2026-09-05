@@ -45,6 +45,7 @@ async function wipe() {
     db.$executeRawUnsafe(`DELETE FROM "DocumentSequence" WHERE "orgId" = '${ORG}'`),
     db.$executeRawUnsafe(`DELETE FROM "TaxFiling" WHERE "orgId" = '${ORG}'`),
     db.$executeRawUnsafe(`DELETE FROM "TaxRegistration" WHERE "orgId" = '${ORG}'`),
+    db.$executeRawUnsafe(`DELETE FROM "FxRate" WHERE "orgId" = '${ORG}'`),
   ]);
 }
 
@@ -887,29 +888,81 @@ d("VAT 201 return", () => {
     });
 
     /**
-     * The threshold is AED 10,000 and the movement is in whatever the books
-     * are kept in, so on a book that is not in dirhams the comparison is not
-     * like for like. The module says so; a screen that prints "over AED
-     * 10,000" against a dollar figure states a test nobody has performed, and
-     * this is the flag that stops it.
+     * The threshold is AED 10,000 and the movement is in whatever the books are
+     * kept in, so on a book that is not in dirhams those are two different
+     * quantities. Testing one against the other at face value is not a test at
+     * all — it is a coincidence of the exchange rate — and it is the boolean it
+     * produces that decides whether a chip tells a business it owes the FTA a
+     * disclosure. So the threshold is converted first, at the rate on file, the
+     * way every other foreign amount in this ledger is converted.
      */
-    it("says the threshold is a dirham figure when the books are not kept in dirhams", async () => {
+    it("converts the threshold into the currency the books are kept in before comparing anything with it", async () => {
+      // A rate for the period being reported: one and a half units of the
+      // book's currency to the dirham. Written straight to the table because
+      // `setRate` refuses a rate for the book's own currency and this book
+      // really is in dirhams — the currency below is the one the caller states.
+      await db.fxRate.create({
+        data: {
+          orgId: ORG, entityId: ENT, currency: "AED",
+          rate: "1.5", rateDate: new Date("2026-04-30"), source: "TEST",
+        },
+      });
+
       const from = new Date("2026-04-01T00:00:00Z");
       const to = new Date("2026-06-30T00:00:00Z");
 
       const inDirhams = await correctionsToFiledPeriods({ orgId: ORG, entityId: ENT, from, to, currency: "AED" });
       expect(inDirhams.currencyDiffers).toBe(false);
-      expect(inDirhams.note).not.toMatch(/not\s+directly comparable/);
+      // The law's own figure, applying as written, with no conversion to disclose.
+      expect(inDirhams.thresholdInBookCurrencyMinor).toBe("1000000");
+      expect(inDirhams.rate).toBeNull();
       expect(inDirhams.byPeriod.find((p) => p.label === "Jan-Mar 2026")!.overThreshold).toBe(true);
 
-      const inDollars = await correctionsToFiledPeriods({ orgId: ORG, entityId: ENT, from, to, currency: "USD" });
-      expect(inDollars.currencyDiffers).toBe(true);
-      expect(inDollars.note).toMatch(/kept in USD/);
-      expect(inDollars.note).toMatch(/not\s+directly comparable/);
-      // The figures themselves are the same rows read the same way — only the
-      // disclosure about what they can be compared against has changed.
-      expect(inDollars.byPeriod).toEqual(inDirhams.byPeriod);
-      expect(inDollars.largestMinor).toBe(inDirhams.largestMinor);
+      const inOther = await correctionsToFiledPeriods({ orgId: ORG, entityId: ENT, from, to, currency: "USD" });
+      expect(inOther.currencyDiffers).toBe(true);
+      expect(Number(inOther.rate!.rate)).toBe(1.5);
+      expect(inOther.rate!.rateDate).toBe("2026-04-30");
+      expect(inOther.thresholdInBookCurrencyMinor).toBe("1500000");
+
+      // 1,012,000 of movement against a threshold of 1,500,000 in the same
+      // money: under it. Against the dirham figure at face value it is over —
+      // the same books and the same movement, given opposite verdicts by
+      // nothing but the currency the threshold happens to be written in.
+      expect(inOther.byPeriod.find((p) => p.label === "Jan-Mar 2026")!.overThreshold).toBe(false);
+      // Only the test changed: the figures are the same rows read the same way.
+      expect(inOther.byPeriod.map((p) => p.netMinor)).toEqual(inDirhams.byPeriod.map((p) => p.netMinor));
+      expect(inOther.largestMinor).toBe(inDirhams.largestMinor);
+      expect(inOther.note).toMatch(/converted at 1\.5/);
+      expect(inOther.note).toMatch(/2026-04-30/);
+    });
+
+    /**
+     * And where the conversion cannot be made, the answer is that the test was
+     * not made. Not the comparison at face value, and not silence — a period
+     * that says nothing about Article 10 is read as a period that passed it.
+     */
+    it("says the test could not be made where no dirham rate is on file, rather than making it anyway", async () => {
+      // A window that closes before the rate above is dated. A rate dated after
+      // the period is not information the period had, which is the closing-rate
+      // rule the revaluation applies for the same reason.
+      const from = new Date("2026-04-01T00:00:00Z");
+      const to = new Date("2026-04-15T00:00:00Z");
+
+      const inDirhams = await correctionsToFiledPeriods({ orgId: ORG, entityId: ENT, from, to, currency: "AED" });
+      expect(inDirhams.corrections).toHaveLength(1);
+      // A dirham book needs no rate and asks for none: 120.00 is under it.
+      expect(inDirhams.byPeriod[0].overThreshold).toBe(false);
+
+      const inOther = await correctionsToFiledPeriods({ orgId: ORG, entityId: ENT, from, to, currency: "USD" });
+      expect(inOther.corrections).toHaveLength(1);
+      expect(inOther.thresholdInBookCurrencyMinor).toBeNull();
+      expect(inOther.rate).toBeNull();
+      // Not tested, which is not the same answer as under it.
+      expect(inOther.byPeriod[0].overThreshold).toBeNull();
+      // The threshold and the law have not changed, so both are still reported.
+      expect(inOther.thresholdMinor).toBe("1000000");
+      expect(inOther.note).toMatch(/no AED rate is on file as at 2026-04-15/);
+      expect(inOther.note).toMatch(/not the same as their passing it/);
     });
 
     /**
@@ -942,6 +995,40 @@ d("VAT 201 return", () => {
     it("refuses a request that names no period at all", async () => {
       const res = await vatGet(new Request(`http://ledger.test/api/ledger/vat?entityId=${ENT}`));
       expect(res.status).toBe(400);
+    });
+
+    /**
+     * The same absence one level up. A return that is silent about Article 10
+     * is a return its preparer reads as clear of it, and a test that could not
+     * be made has cleared nothing — so the return says which of the two it is.
+     *
+     * Last in this block on purpose: the currency is read off the book rather
+     * than passed in, so reaching the branch means keeping these books in
+     * something other than dirhams for the length of one call.
+     */
+    it("warns on the return itself when the threshold could not be brought into the books' currency", async () => {
+      await db.fxRate.deleteMany({ where: { orgId: ORG, entityId: ENT } });
+      await db.book.updateMany({
+        where: { orgId: ORG, entityId: ENT, code: "PRIMARY" },
+        data: { functionalCurrency: "USD" },
+      });
+      try {
+        const r = await vatReturn({ orgId: ORG, entityId: ENT, from: "2026-04-01", to: "2026-06-30" });
+        expect(r.voluntaryDisclosure.byPeriod.length).toBeGreaterThan(0);
+        expect(r.voluntaryDisclosure.byPeriod.every((p) => p.overThreshold === null)).toBe(true);
+
+        const w = r.warnings.find((x) => /could not be established/.test(x))!;
+        expect(w).toMatch(/Jan-Mar 2026/);
+        expect(w).toMatch(/kept in USD/);
+        expect(w).toMatch(/no AED rate is on file as at 2026-06-30/);
+        // And it does not also announce a threshold nobody managed to apply.
+        expect(r.warnings.find((x) => /moving the tax due/.test(x))).toBeUndefined();
+      } finally {
+        await db.book.updateMany({
+          where: { orgId: ORG, entityId: ENT, code: "PRIMARY" },
+          data: { functionalCurrency: "AED" },
+        });
+      }
     });
   });
 });
@@ -1001,17 +1088,30 @@ describe("the VAT screen shows what the VAT route serves", () => {
 
   it("does not restate the Article 10 threshold as a bare dirham figure", () => {
     /*
-     * `correctionsToFiledPeriods` compares the movement on a filed return
-     * against AED 10,000 in whatever currency the books are kept in, and sets
-     * `currencyDiffers` when those are not the same thing. A screen that
-     * prints "over AED 10,000" beside a figure in another currency asserts a
-     * comparison nobody has made — so the threshold is rendered from the value
-     * the server sent, and the flag is read.
+     * `correctionsToFiledPeriods` converts AED 10,000 into the currency the
+     * books are kept in and tests the movement against that, so the screen has
+     * two figures to render and neither of them is a constant it can type. A
+     * screen that printed "over AED 10,000" beside a figure in another currency
+     * would assert a comparison nobody made.
      */
     const screen = read(SCREEN);
     expect(screen).toMatch(/thresholdMinor/);
+    expect(screen).toMatch(/thresholdInBookCurrencyMinor/);
     expect(screen).toMatch(/currencyDiffers/);
     expect(screen, "the screen hard-codes the dirham threshold instead of rendering the one it was sent")
       .not.toMatch(/AED\s*10,000/);
+  });
+
+  it("renders a threshold test that could not be made as one that was not made", () => {
+    /*
+     * `overThreshold` is null where no rate could be found to convert the
+     * threshold with. A screen that reads it as a boolean renders that null as
+     * "under it" — the reassuring answer, and the one the module went to some
+     * trouble not to give.
+     */
+    const screen = read(SCREEN);
+    expect(screen, "the screen treats an untested period as a period that passed the test")
+      .toMatch(/overThreshold === null/);
+    expect(screen).toMatch(/not tested/);
   });
 });

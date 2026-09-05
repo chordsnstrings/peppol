@@ -198,8 +198,13 @@ export default async function AuditTrailPage({ searchParams }: { searchParams: P
           <h2 className="sw-label mb-2">Provenance</h2>
           <div className="grid gap-3 sm:grid-cols-3">
             <div>
-              <div className="sw-sub">Entries in range</div>
+              <div className="sw-sub">In the books</div>
               <div className="sw-num" style={{ fontSize: "1.25rem" }} data-testid="provenance-total">{summary.total}</div>
+              {/* The figure names its own population. Every count in this
+                  panel is over the posted and reversed entries and none of
+                  them is over the drafts, and a reader who has to work that
+                  out from the sentence below has already read the number. */}
+              <div className="sw-sub">posted and reversed, dated in this range</div>
             </div>
             <div>
               <div className="sw-sub">By who or what</div>
@@ -224,15 +229,31 @@ export default async function AuditTrailPage({ searchParams }: { searchParams: P
           </div>
           <p className="sw-sub mt-3" data-testid="unattributed">
             {summary.unattributed === 0 ? (
-              <>Every entry names the person, rule or integration behind it.</>
+              <>Every entry in the books names the person, rule or integration behind it.</>
             ) : (
               <>
-                <strong>{summary.unattributed}</strong> of {summary.total} entries have no actor recorded at all.
-                A rule or an integration posting on its own is normal — an entry nobody can be traced to is not,
-                because there is nobody to ask why it exists.
+                <strong>{summary.unattributed}</strong> of {summary.total} entries in the books have no actor
+                recorded at all. A rule or an integration posting on its own is normal — an entry nobody can be
+                traced to is not, because there is nobody to ask why it exists.
               </>
             )}
           </p>
+          {summary.drafts > 0 && (
+            <p className="sw-sub mt-1" data-testid="provenance-drafts">
+              {/* Reported beside the figures rather than added to them. An
+                  assurance rate computed over entries nobody has committed to
+                  is not the rate it claims to be — but a draft that is quietly
+                  left out of the panel and shown in the trail below reads as a
+                  discrepancy, so it is named here instead. */}
+              {summary.drafts === 1
+                ? "One further entry is dated in this range and is still draft, so it is in none of the figures above"
+                : `${summary.drafts} further entries are dated in this range and are still draft, so they are in none of the figures above`}
+              {" "}— a draft is not in the books, and &ldquo;every entry names its actor&rdquo; counted over entries
+              nobody has committed to is not the statement it reads as.{" "}
+              {summary.drafts === 1 ? "It is" : "They are"} in the trail below all the same, because what somebody
+              left in draft is part of what happened.
+            </p>
+          )}
         </section>
       )}
 

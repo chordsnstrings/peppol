@@ -16,14 +16,21 @@ import { cn } from "@/lib/utils";
 import { useAppState } from "@/lib/app-state";
 import { useInvoices } from "@/hooks/use-entity-data";
 import { deriveFixits } from "@/lib/fixit";
-import { sendInvoice } from "@/lib/db/repo";
+import { refusedOnCredit, sendInvoice } from "@/lib/db/repo";
 import { getById } from "@/lib/db/database";
+import { useGatewayMode } from "@/lib/gateway/mode";
+import { SIMULATED_SEND_NOTE } from "@/lib/gateway/disclosure";
 import type { FixitItem, Invoice } from "@/lib/domain/types";
 import { PageHeader } from "@/components/shell/page-header";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Segmented } from "@/components/ui/controls";
+import {
+  captureCreditRefusal,
+  CreditRefusalDialog,
+  type CreditRefusal,
+} from "@/components/invoice/credit-refusal";
 import { toast } from "sonner";
 
 const KIND_META: Record<string, { label: string; icon: React.ReactNode }> = {
@@ -39,6 +46,13 @@ export default function FixitPage() {
   const { currentEntity } = useAppState();
   const { invoices } = useInvoices();
   const [filter, setFilter] = React.useState<"all" | "ERROR" | "WARNING">("all");
+  /* The invoice this queue's own Send was refused on, and the reason somebody
+   * is putting to it. Held here rather than on the invoice screen, because a
+   * queue that answers "go somewhere else" for the one refusal it can actually
+   * resolve is a queue people stop opening. */
+  const [refusal, setRefusal] = React.useState<CreditRefusal | null>(null);
+  const [overriding, setOverriding] = React.useState<string | null>(null);
+  const gateway = useGatewayMode();
 
   const items = React.useMemo(() => deriveFixits(invoices), [invoices]);
   const shown = items.filter((i) => filter === "all" || i.severity === filter);
@@ -58,12 +72,16 @@ export default function FixitPage() {
           await sendInvoice(inv, currentEntity);
           toast.success("Sent", { description: `${inv.number} is on its way.` });
         } catch (e) {
-          /* The invoice screen is where every one of these is dealt with — a
-           * blocking issue is corrected there and a credit refusal is overridden
-           * there — so that is still where this goes. But the reason travels
-           * with it: a refusal that carries no validation issues came from the
-           * pipeline rather than the document, and arriving on a valid-looking
+          /* A credit refusal is answered here. Nothing in the document needs
+           * correcting, the gate's answer names the customer, the limit and the
+           * grant that can let it through, and this queue exists so that the
+           * next step is the one on screen. Everything else still goes to the
+           * invoice — with the reason, because arriving on a valid-looking
            * invoice with no explanation is how somebody presses Send again. */
+          if (refusedOnCredit(e)) {
+            setRefusal(await captureCreditRefusal(inv, (e as Error).message));
+            return;
+          }
           const issues = (e as { issues?: unknown }).issues;
           if (!issues && e instanceof Error) toast.error("Not sent", { description: e.message });
           router.push(`/invoices/${item.ref}`);
@@ -74,6 +92,42 @@ export default function FixitPage() {
       return;
     }
     router.push(`/invoices/${item.ref}`);
+  };
+
+  /**
+   * Send the refused invoice again, on a reason.
+   *
+   * The reason goes to the send route, which checks the grant that releases
+   * credit holds against this entity before it takes it and writes the override
+   * onto the invoice's own timeline. A second refusal replaces the sentence in
+   * place rather than closing the dialog, so the grounds stay in front of
+   * whoever is reading them.
+   */
+  const overrideSend = async (r: CreditRefusal, reason: string) => {
+    const inv = (await getById("invoices", r.invoiceId)) as Invoice | undefined;
+    if (!inv || !currentEntity) return;
+    setOverriding(r.invoiceId);
+    try {
+      const sent = await sendInvoice(inv, currentEntity, { creditOverrideReason: reason });
+      setRefusal(null);
+      toast.warning(`${r.number} sent over a credit refusal`, {
+        description:
+          sent.exchangeStatus === "UNDELIVERABLE_NO_PARTICIPANT"
+            ? `${r.customerName} isn't reachable on the network yet, so nothing was delivered. The override is on the timeline either way.`
+            : gateway.simulated
+              ? SIMULATED_SEND_NOTE
+              : "The reason, the limit and the grounds are on the invoice's timeline.",
+      });
+    } catch (e) {
+      if (refusedOnCredit(e)) {
+        setRefusal({ ...r, error: (e as Error).message });
+      } else {
+        toast.error(`${r.number} still couldn't be sent`, {
+          description: e instanceof Error ? e.message : undefined,
+        });
+      }
+    }
+    setOverriding(null);
   };
 
   return (
@@ -159,6 +213,18 @@ export default function FixitPage() {
           </div>
         </>
       )}
+
+      {/* The one refusal this queue can resolve without sending anybody
+          anywhere else. */}
+      <CreditRefusalDialog
+        open={refusal !== null}
+        refusals={refusal ? [refusal] : []}
+        title="Not sent — credit"
+        lede="Nothing is wrong with this document. It names a customer, a limit and the grant that can let it through."
+        busyId={overriding}
+        onOverride={(r, reason) => void overrideSend(r, reason)}
+        onClose={() => setRefusal(null)}
+      />
     </div>
   );
 }

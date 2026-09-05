@@ -43,13 +43,17 @@ interface Ret {
 interface VoluntaryDisclosure {
   thresholdMinor: string;
   currencyDiffers: boolean;
+  /** The Article 10 threshold in the currency the figures are in. Null where no rate could be found to convert it. */
+  thresholdInBookCurrencyMinor: string | null;
+  rate: { rate: string; rateDate: string } | null;
   corrections: {
     reference: string; entryDate: string;
     originalReference: string; originalDate: string; originalPeriodLabel: string;
     filedOn: string | null;
     outputVatMinor: string; inputVatMinor: string; netMinor: string;
   }[];
-  byPeriod: { label: string; filedOn: string | null; netMinor: string; overThreshold: boolean; corrections: number }[];
+  /** `overThreshold` is null where the test could not be made — see `DisclosurePanel`. */
+  byPeriod: { label: string; filedOn: string | null; netMinor: string; overThreshold: boolean | null; corrections: number }[];
   largestMinor: string;
   note: string;
 }
@@ -399,10 +403,23 @@ function businessDaysAfter(day: string, count: number): string {
  * 61 and 62, and it cannot know when anybody became aware of anything, so it
  * cannot start the twenty-day clock. Guessing here would be wrong in the
  * direction that costs somebody a penalty.
+ *
+ * The one thing it does decide is size, and the last column has three answers
+ * rather than two. Article 10 states its threshold in dirhams and these figures
+ * are in whatever the books are kept in, so on a book that is not in dirhams
+ * the server converts the threshold at the rate on file before comparing. Where
+ * there was no rate to convert with it says so, and the column says "not
+ * tested" — because a row that fell silent about an untested period would be
+ * read as a row that passed.
  */
 function DisclosurePanel({ vd, currency, today }: { vd: VoluntaryDisclosure; currency: string; today: string }) {
   if (vd.corrections.length === 0) return null;
-  const over = vd.byPeriod.some((p) => p.overThreshold);
+  const over = vd.byPeriod.some((p) => p.overThreshold === true);
+  // The third answer, and the one a two-state column cannot give: the threshold
+  // is stated in dirhams, these books are not in dirhams, and no rate was on
+  // file to bring the two together. Nothing was tested, and a row that went
+  // quiet about it would be read as a row that passed.
+  const untested = vd.byPeriod.some((p) => p.overThreshold === null);
 
   return (
     <Panel className="mb-4 overflow-hidden">
@@ -433,13 +450,20 @@ function DisclosurePanel({ vd, currency, today }: { vd: VoluntaryDisclosure; cur
                     <Figure minor={p.netMinor} currency={currency} zero="zero" />
                   </td>
                   <td>
-                    {/* The threshold is named once, below the table, as the
-                        dirham figure the server sent. Repeating it in every row
-                        of a book kept in another currency would state a
-                        comparison nobody has made. */}
-                    {p.overThreshold
-                      ? <span className="sw-chip sw-chip-warn">over the threshold</span>
-                      : <span className="sw-sub">under it</span>}
+                    {/* A row carries the verdict and not the figure behind it.
+                        The threshold is named once below the table, in the
+                        currency the law states it in and in the currency these
+                        figures are in, which is where there is room to say
+                        which of the two is which. */}
+                    {p.overThreshold === null ? (
+                      <span className="sw-chip" title="No dirham rate on file, so the movement could not be compared with the threshold">
+                        not tested
+                      </span>
+                    ) : p.overThreshold ? (
+                      <span className="sw-chip sw-chip-warn">over the threshold</span>
+                    ) : (
+                      <span className="sw-sub">under it</span>
+                    )}
                   </td>
                 </tr>
               ))}
@@ -447,16 +471,29 @@ function DisclosurePanel({ vd, currency, today }: { vd: VoluntaryDisclosure; cur
           </table>
         </div>
 
+        {untested && (
+          <p className="sw-sub mt-2" style={{ maxWidth: "80ch" }} data-testid="disclosure-untested">
+            Article 10 states its threshold as{" "}
+            <Figure minor={vd.thresholdMinor} currency="AED" colour={false} />, these books are kept in {currency},
+            and no dirham rate is on file for this period — so the movements above have not been compared with it.
+            The last column says <em>not tested</em> because that is what happened, and it is not the same as
+            saying they are under it. Record the period-end AED rate on{" "}
+            <Link href="/accounting/revaluation" className="sw-link">Accounting → Currency revaluation</Link> and
+            this column will answer.
+          </p>
+        )}
+
         {over && (
           <p className="sw-sub mt-2" style={{ maxWidth: "80ch" }} data-testid="disclosure-deadline">
             A correction above{" "}
             <Figure minor={vd.thresholdMinor} currency="AED" colour={false} /> to a filed return is a voluntary
             disclosure, not a line on the next return; below the threshold it goes on the next return.
-            {vd.currencyDiffers && (
+            {vd.currencyDiffers && vd.rate && vd.thresholdInBookCurrencyMinor && (
               <>
-                {" "}That threshold is a dirham figure and these books are kept in {currency}, so the test in the
-                last column has compared {currency} amounts against it directly — work the movement out in dirhams
-                before acting on this.
+                {" "}That threshold is a dirham figure and these books are kept in {currency}, so it was converted
+                at {vd.rate.rate} — the most recent dirham rate on file, dated {vd.rate.rateDate} — and the last
+                column tested each return against{" "}
+                <Figure minor={vd.thresholdInBookCurrencyMinor} currency={currency} colour={false} />.
               </>
             )}{" "}
             Article 10 of Federal Decree-Law 28/2022 allows {DISCLOSURE_BUSINESS_DAYS} business days from the day

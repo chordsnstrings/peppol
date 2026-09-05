@@ -321,6 +321,32 @@ export async function markReady(inv: Invoice): Promise<Invoice> {
   return next;
 }
 
+/** What the caller knows that the send route cannot work out for itself. */
+export interface SendOptions {
+  /**
+   * Send over a credit refusal, on a reason that goes onto the invoice's
+   * timeline. The route checks the grant against the entity before it takes it,
+   * so this is a request rather than a decision — a screen that offers the box
+   * is not asserting that the person filling it in may use it.
+   */
+  creditOverrideReason?: string;
+}
+
+/**
+ * Whether a refused send was refused on credit.
+ *
+ * A credit refusal is the one refusal a person answers with a reason rather
+ * than a correction: nothing in the document is wrong, and the way past it is
+ * somebody's name against the grant that releases credit holds. 409 is the
+ * gate's own refusal; 403 is an override that was tendered and did not hold,
+ * and the pipeline sends the credit grounds back with it rather than replacing
+ * them with an access refusal. Nothing else on that route answers with either.
+ */
+export function refusedOnCredit(e: unknown): boolean {
+  const status = (e as { status?: unknown } | null)?.status;
+  return status === 409 || status === 403;
+}
+
 /**
  * Send an invoice through the real server-side pipeline: it validates, generates
  * the PINT AE UBL + Tax Data Document, submits the exchange leg (buyer's ASP) and
@@ -328,24 +354,37 @@ export async function markReady(inv: Invoice): Promise<Invoice> {
  * records the transmission, and applies the returned MLS. The mock gateway
  * completes synchronously (sandbox); a live gateway leaves the invoice SENT until
  * its webhook confirms delivery + reporting.
+ *
+ * Sending a draft finalises it, which is where the customer's credit limit is
+ * checked — so a send can come back refused on credit, and `creditOverrideReason`
+ * is how the three screens that send from here (bulk send on the list,
+ * create-and-send, the fix-it queue) carry somebody's answer to that refusal.
+ * This used to post no body at all, which left those three with a refusal whose
+ * only way forward was a different screen.
+ *
+ * The status travels on the thrown error because it is the only thing that
+ * separates a credit refusal, which a person may answer, from a document fault,
+ * which they have to correct. `refusedOnCredit` reads it.
  */
-export async function sendInvoice(inv: Invoice, _entity: Entity): Promise<Invoice> {
+export async function sendInvoice(inv: Invoice, _entity: Entity, opts: SendOptions = {}): Promise<Invoice> {
   // Fast client-side check so blocking issues surface without a round-trip.
   const result = validateInvoice(inv);
   if (!result.canSend) {
     throw Object.assign(new Error("Invoice has blocking errors"), { issues: result.issues });
   }
+  const reason = opts.creditOverrideReason?.trim();
   const res = await fetch(`/api/invoices/${inv.id}/send`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(reason ? { creditOverrideReason: reason } : {}),
   });
   if (res.status === 422) {
     const body = (await res.json().catch(() => ({}))) as { issues?: unknown };
-    throw Object.assign(new Error("Invoice has blocking errors"), { issues: body.issues });
+    throw Object.assign(new Error("Invoice has blocking errors"), { issues: body.issues, status: 422 });
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? "Send failed");
+    throw Object.assign(new Error(body.error ?? "Send failed"), { status: res.status });
   }
   const { invoice } = (await res.json()) as { invoice: Invoice };
   touch("invoices");

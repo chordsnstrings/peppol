@@ -23,9 +23,14 @@ import { formatMoney } from "@/lib/domain/money";
 import { DOC_TYPE_LABEL } from "@/lib/domain/tax";
 import { useAppState } from "@/lib/app-state";
 import { useInvoices } from "@/hooks/use-entity-data";
-import { deleteInvoice, sendInvoice } from "@/lib/db/repo";
+import { deleteInvoice, refusedOnCredit, sendInvoice } from "@/lib/db/repo";
 import { useGatewayMode } from "@/lib/gateway/mode";
 import { SIMULATED_SEND_NOTE } from "@/lib/gateway/disclosure";
+import {
+  captureCreditRefusal,
+  CreditRefusalDialog,
+  type CreditRefusal,
+} from "@/components/invoice/credit-refusal";
 import {
   AR_CONTROL,
   isPostable,
@@ -73,6 +78,11 @@ export default function InvoicesPage() {
   const [selected, setSelected] = React.useState<Set<string>>(new Set());
   const [busy, setBusy] = React.useState(false);
   const [confirmDelete, setConfirmDelete] = React.useState<Invoice | null>(null);
+  /* What the last bulk send was refused on, kept per invoice so a batch of
+   * twenty stopped on three says which three and lets each be answered here.
+   * `overriding` is whichever of them is being sent again. */
+  const [refusals, setRefusals] = React.useState<CreditRefusal[]>([]);
+  const [overriding, setOverriding] = React.useState<string | null>(null);
   const gateway = useGatewayMode();
 
   /* Which of these have reached the books, read from the receivables control
@@ -152,26 +162,36 @@ export default function InvoicesPage() {
     if (!currentEntity || sendable.length === 0) return;
     setBusy(true);
     let ok = 0;
-    /* Why the first refusal is kept rather than counted.
+    /* Why a credit refusal is kept whole rather than counted.
      *
-     * A send can now be stopped by the credit gate, which the pipeline applies
-     * to every draft that goes through it — and a credit refusal is not a
-     * document fault: it is not in the fix-it queue, nothing in the invoice
-     * needs correcting, and it names a customer, a limit and who may let it
-     * through. Reporting it as "they have issues" would send somebody to the
-     * wrong screen to look for a fault that is not there. */
+     * A send can be stopped by the credit gate, which the pipeline applies to
+     * every draft that goes through it — and a credit refusal is not a document
+     * fault: it is not in the fix-it queue, nothing in the invoice needs
+     * correcting, and it names a customer, a limit and who may let it through.
+     * Reporting it as "they have issues" would send somebody to the wrong
+     * screen to look for a fault that is not there, so each one is collected
+     * with the gate's own figures and answered in the dialog below.
+     *
+     * The batch is not abandoned at the first one. Nineteen sendable invoices
+     * are not made unsendable by the twentieth customer's limit. */
+    const refused: CreditRefusal[] = [];
     let firstProblem: string | null = null;
     for (const inv of sendable) {
       try {
         await sendInvoice(inv, currentEntity);
         ok++;
       } catch (e) {
+        if (refusedOnCredit(e)) {
+          refused.push(await captureCreditRefusal(inv, (e as Error).message));
+          continue;
+        }
         const issues = (e as { issues?: unknown }).issues;
         if (!issues && e instanceof Error) firstProblem ??= e.message;
       }
     }
     setBusy(false);
     setSelected(new Set());
+    setRefusals(refused);
     /* What a send actually establishes. On a simulated gateway it establishes
      * nothing outside this deployment; on a live one the document has been
      * handed over and delivery and reporting are confirmed later by the
@@ -187,10 +207,56 @@ export default function InvoicesPage() {
         });
       }
     }
-    if (ok < sendable.length)
-      toast.warning(`${sendable.length - ok} couldn't be sent`, {
+    /* Counted apart from the credit refusals, which are not "issues" and are
+     * being shown in full in the dialog rather than summarised in a toast. */
+    const faulty = sendable.length - ok - refused.length;
+    if (faulty > 0)
+      toast.warning(`${faulty} couldn't be sent`, {
         description: firstProblem ?? "They have issues — see the fix-it queue.",
       });
+  };
+
+  /**
+   * Send one of the refused invoices again, on a reason.
+   *
+   * The reason travels to the pipeline, which checks the grant against this
+   * entity before it takes it and writes the override onto the invoice's own
+   * timeline with the limit, the exposure and the grounds. So this offers the
+   * box to everybody and lets the server decide: a refusal here comes back as
+   * another answer for the same row rather than as a claim about who the person
+   * is.
+   */
+  const overrideSend = async (r: CreditRefusal, reason: string) => {
+    const inv = invoices.find((i) => i.id === r.invoiceId);
+    if (!inv || !currentEntity) return;
+    setOverriding(r.invoiceId);
+    try {
+      const sent = await sendInvoice(inv, currentEntity, { creditOverrideReason: reason });
+      setRefusals((prev) => prev.filter((x) => x.invoiceId !== r.invoiceId));
+      toast.warning(`${r.number} sent over a credit refusal`, {
+        description:
+          sent.exchangeStatus === "UNDELIVERABLE_NO_PARTICIPANT"
+            ? `${r.customerName} isn't reachable on the network yet, so nothing was delivered. The override is on the timeline either way.`
+            : gateway.simulated
+              ? SIMULATED_SEND_NOTE
+              : "The reason, the limit and the grounds are on the invoice's timeline.",
+      });
+    } catch (e) {
+      if (refusedOnCredit(e)) {
+        // The new answer replaces the old one in place: whoever tendered the
+        // reason is still standing in front of this invoice, and losing the
+        // grounds at the moment they are being read is how somebody presses
+        // Send again.
+        setRefusals((prev) =>
+          prev.map((x) => (x.invoiceId === r.invoiceId ? { ...x, error: (e as Error).message } : x)),
+        );
+      } else {
+        toast.error(`${r.number} still couldn't be sent`, {
+          description: e instanceof Error ? e.message : undefined,
+        });
+      }
+    }
+    setOverriding(null);
   };
 
   /**
@@ -524,6 +590,18 @@ export default function InvoicesPage() {
           </div>
         </>
       )}
+
+      {/* Which of the batch stopped on credit, and what may be done about it
+          without leaving this screen. */}
+      <CreditRefusalDialog
+        open={refusals.length > 0}
+        refusals={refusals}
+        title={refusals.length === 1 ? "1 wasn't sent — credit" : `${refusals.length} weren't sent — credit`}
+        lede="Nothing is wrong with these documents. Each names a customer, a limit and the grant that can let it through."
+        busyId={overriding}
+        onOverride={(r, reason) => void overrideSend(r, reason)}
+        onClose={() => setRefusals([])}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmDelete)}

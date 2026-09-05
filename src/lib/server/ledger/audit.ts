@@ -82,7 +82,14 @@ export interface AuditFilter {
 const asDate = (d: Date | string | undefined) => (d === undefined ? undefined : typeof d === "string" ? new Date(d) : d);
 
 /**
- * Posted entries with their provenance, newest first.
+ * Every entry in range with its provenance, newest first.
+ *
+ * Drafts are in it deliberately, and they are the reason this reads no status
+ * at all. An entry somebody left in draft is part of what happened: it says
+ * what was attempted, by whom and from what document, and a trail that dropped
+ * it would answer "who posted this" while never admitting anybody had tried.
+ * `provenanceSummary` is the other way round, and the note there says why the
+ * two sets differ.
  *
  * Reversal is shown from both ends: the original names what reversed it and the
  * reversal names what it reverses. Following the link in one direction only is
@@ -166,6 +173,11 @@ export async function auditTrail(filter: AuditFilter): Promise<AuditEntry[]> {
 export interface ProvenanceSummary {
   from: Date | null;
   to: Date | null;
+  /**
+   * Entries in the books: posted, and reversed — a reversed entry still
+   * happened. Every other figure here is over this same set, and drafts are
+   * counted in `drafts` and nowhere else.
+   */
   total: number;
   byActorType: { actorType: string; count: number; machine: boolean }[];
   bySource: { source: string; count: number }[];
@@ -175,6 +187,16 @@ export interface ProvenanceSummary {
    * Entries with no actorId at all — see the note on the function.
    */
   unattributed: number;
+  /**
+   * Entries in the range that are not in the books, reported beside the
+   * figures rather than folded into them or dropped.
+   *
+   * Counted as everything that is neither posted nor reversed, which today is
+   * exactly the drafts: `draft` is the only other status the entry table
+   * defines. Written the negative way round so that a fourth status added
+   * later lands here and is visible, instead of vanishing from both counts.
+   */
+  drafts: number;
 }
 
 /**
@@ -193,6 +215,15 @@ export interface ProvenanceSummary {
  *
  * Counting them together would let a healthy automation rate hide a set of
  * entries with no owner, which is the exact thing an auditor is looking for.
+ *
+ * And the set this is measured over: what is IN THE BOOKS, posted or reversed.
+ * A provenance summary is an assurance figure — "94% of entries name their
+ * actor" is a statement about the record somebody is being asked to rely on —
+ * and a draft is not in that record. It is on no statement and no return, it
+ * can still be changed, and nobody has committed to it. Counting drafts in
+ * would move the percentage on the strength of entries that may never exist,
+ * in whichever direction their provenance happened to fall. So they are
+ * counted on their own, in `drafts`, and the trail above still shows them.
  */
 export async function provenanceSummary(opts: {
   orgId: string;
@@ -207,12 +238,14 @@ export async function provenanceSummary(opts: {
     entityId: opts.entityId,
     ...(from || to ? { entryDate: { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } } : {}),
   };
+  const inTheBooks = { ...where, status: { in: ["posted", "reversed"] } };
 
-  const [byActor, bySource, total, unattributed] = await Promise.all([
-    prisma.journalEntry.groupBy({ by: ["actorType"], where, _count: { _all: true } }),
-    prisma.journalEntry.groupBy({ by: ["source"], where, _count: { _all: true } }),
-    prisma.journalEntry.count({ where }),
-    prisma.journalEntry.count({ where: { ...where, actorId: null } }),
+  const [byActor, bySource, total, unattributed, drafts] = await Promise.all([
+    prisma.journalEntry.groupBy({ by: ["actorType"], where: inTheBooks, _count: { _all: true } }),
+    prisma.journalEntry.groupBy({ by: ["source"], where: inTheBooks, _count: { _all: true } }),
+    prisma.journalEntry.count({ where: inTheBooks }),
+    prisma.journalEntry.count({ where: { ...inTheBooks, actorId: null } }),
+    prisma.journalEntry.count({ where: { ...where, status: { notIn: ["posted", "reversed"] } } }),
   ]);
 
   const byCountThenName = <T extends { count: number }>(key: (r: T) => string) => (a: T, b: T) =>
@@ -230,6 +263,7 @@ export async function provenanceSummary(opts: {
       .sort(byCountThenName((r) => r.source)),
     attributed: total - unattributed,
     unattributed,
+    drafts,
   };
 }
 

@@ -138,15 +138,31 @@ export interface FiledPeriodCorrection {
 export interface VoluntaryDisclosure {
   /** AED 10,000 — Article 10(1) of Federal Decree-Law 28/2022. */
   thresholdMinor: string;
-  /** True where the books are not kept in AED, so the threshold is not directly comparable. */
+  /** True where the books are not kept in AED, so the threshold has to be converted before it means anything here. */
   currencyDiffers: boolean;
+  /**
+   * The same threshold in the currency the figures below are in, which is what
+   * `overThreshold` was actually tested against.
+   *
+   * AED 10,000 itself on a dirham book. Null where the books are kept in
+   * something else and no dirham rate could be found to convert it with — and
+   * then every `overThreshold` below is null too, because the test could not be
+   * made.
+   */
+  thresholdInBookCurrencyMinor: string | null;
+  /** The rate that conversion used and the day it is dated. Null on a dirham book, and where none was found. */
+  rate: { rate: string; rateDate: string } | null;
   corrections: FiledPeriodCorrection[];
   /** Article 10 measures the error PER RETURN, so the corrections are grouped by the period they belong to. */
   byPeriod: {
     label: string;
     filedOn: string | null;
     netMinor: string;
-    overThreshold: boolean;
+    /**
+     * Null where the threshold could not be brought into this currency: not
+     * tested, which is a different answer from under it and has to read as one.
+     */
+    overThreshold: boolean | null;
     corrections: number;
   }[];
   largestMinor: string;
@@ -701,8 +717,8 @@ export async function vatReturn(opts: {
     to,
     currency: book.functionalCurrency,
   });
-  if (voluntaryDisclosure.byPeriod.some((p) => p.overThreshold)) {
-    const over = voluntaryDisclosure.byPeriod.filter((p) => p.overThreshold);
+  if (voluntaryDisclosure.byPeriod.some((p) => p.overThreshold === true)) {
+    const over = voluntaryDisclosure.byPeriod.filter((p) => p.overThreshold === true);
     warnings.push(
       `Entries belonging to ${over.length === 1 ? "a return" : `${over.length} returns`} already filed ` +
         `(${over.map((p) => p.label).join(", ")}) were reversed in this period, moving the tax due for ` +
@@ -712,6 +728,21 @@ export async function vatReturn(opts: {
         `made by putting it through the current return. This is the population, not a verdict: the ledger cannot ` +
         `tell an error from a legitimate credit note under Articles 61 and 62, and it does not know when anybody ` +
         `became aware of anything. Look at each one.`,
+    );
+  }
+  // The other outcome of the same test: it could not be made. Said as its own
+  // warning rather than left to the absence of the one above, because a return
+  // that is silent about Article 10 is a return the preparer reads as clear of
+  // it — and here nothing has been cleared.
+  const untested = voluntaryDisclosure.byPeriod.filter((p) => p.overThreshold === null);
+  if (untested.length) {
+    warnings.push(
+      `Entries belonging to ${untested.length === 1 ? "a return" : `${untested.length} returns`} already filed ` +
+        `(${untested.map((p) => p.label).join(", ")}) were reversed in this period, and whether the tax moved by ` +
+        `more than the AED 10,000 in Article 10 of Federal Decree-Law 28/2022 could not be established: these ` +
+        `books are kept in ${book.functionalCurrency} and no AED rate is on file as at ${periodTo} to convert the ` +
+        `threshold with. The question is open, not answered. Record the dirham rate for the period end and this ` +
+        `return will answer it.`,
     );
   }
 
@@ -743,6 +774,115 @@ export async function vatReturn(opts: {
 export const VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR = 1_000_000n;
 
 /**
+ * The scale a rate is applied at, which is `post.ts`'s and `revaluation.ts`'s.
+ *
+ * Every foreign amount in this ledger reached the books by being multiplied by
+ * a rate scaled to 1e9 and rounded half up. The threshold is converted by the
+ * same arithmetic: worked out any other way it would land a fil or two from
+ * where the figures it is compared against would have put it, and that gap
+ * decides the answer on exactly the movements sitting closest to the threshold,
+ * which are the only ones where the answer was ever in doubt.
+ */
+const RATE_SCALE = 1_000_000_000n;
+
+/**
+ * A decimal rate string as an integer scaled by 1e9, half up, or null where it
+ * is not a rate. The column is a positive Decimal(20,10), so `null` here means
+ * something has gone wrong rather than something a user did — and the caller
+ * treats it as no rate at all, which is the answer that refuses to guess.
+ */
+function scaledRate(rate: string): bigint | null {
+  const m = /^\s*(\d+)(?:\.(\d*))?\s*$/.exec(rate);
+  if (!m) return null;
+  const frac = (m[2] ?? "").padEnd(10, "0");
+  let scaled = BigInt(m[1] + frac.slice(0, 9));
+  if (Number(frac[9] ?? "0") >= 5) scaled += 1n;
+  return scaled === 0n ? null : scaled;
+}
+
+/** Half up, in integers. The threshold is positive, so there is no sign to carry. */
+const atRate = (minor: bigint, scaled: bigint) => (minor * scaled + RATE_SCALE / 2n) / RATE_SCALE;
+
+/**
+ * AED 10,000 in the currency the books are kept in, and the rate that got it
+ * there.
+ *
+ * WHICH WAY ROUND. The threshold is converted into the books' currency rather
+ * than each period's movement into dirhams. That is one conversion and one
+ * rounding for the whole return instead of one per period, so two periods with
+ * the same movement cannot come back with different answers; and multiplying by
+ * a rate is what this ledger does to every foreign amount it has ever recorded,
+ * where dividing by one is arithmetic it performs nowhere.
+ *
+ * WHICH RATE. The dirham rate on file, the most recent dated on or before the
+ * end of the period being reported — the closing-rate rule `revaluation.ts`
+ * uses, for its reason: a rate dated after the period is information the period
+ * did not have. An `AED` row means here what a rate row means everywhere else
+ * in this ledger, units of the book's functional currency per one dirham, so
+ * the threshold multiplied by it is the threshold in the books' own money.
+ * Minor units carry across untouched exactly as `toFunctional` carries them for
+ * every posted line.
+ *
+ * WHERE THERE IS NONE. Null, and the caller says the test could not be made.
+ * Comparing a euro movement against a dirham threshold at face value answers
+ * the question wrongly in whichever direction the rate happens to lie, and this
+ * is the answer that decides whether a business owes the FTA a disclosure
+ * inside twenty business days.
+ */
+async function thresholdInBookCurrency(opts: {
+  orgId: string;
+  entityId: string;
+  currency: string;
+  asOf: Date;
+}): Promise<{ minor: bigint | null; rate: { rate: string; rateDate: string } | null }> {
+  if (opts.currency === "AED") return { minor: VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR, rate: null };
+
+  const row = await prisma.fxRate.findFirst({
+    where: { orgId: opts.orgId, entityId: opts.entityId, currency: "AED", rateDate: { lte: opts.asOf } },
+    orderBy: { rateDate: "desc" },
+  });
+  if (!row) return { minor: null, rate: null };
+
+  const text = row.rate.toFixed();
+  const scaled = scaledRate(text);
+  if (scaled === null) return { minor: null, rate: null };
+  return {
+    minor: atRate(VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR, scaled),
+    rate: { rate: text, rateDate: row.rateDate.toISOString().slice(0, 10) },
+  };
+}
+
+/**
+ * What the note says about the currency the test was made in.
+ *
+ * Nothing at all on a dirham book, where the threshold is the figure the law
+ * states and there is no conversion to disclose. Otherwise either the rate the
+ * test was made at, or the reason it was not made — and the second is the one
+ * worth saying out loud, because an absent test reads as a passed one unless
+ * somebody writes the sentence.
+ */
+function thresholdSentence(
+  currency: string,
+  threshold: { minor: bigint | null; rate: { rate: string; rateDate: string } | null },
+  asOf: Date,
+): string {
+  if (currency === "AED") return "";
+  if (threshold.minor === null || threshold.rate === null) {
+    return (
+      ` These books are kept in ${currency} and Article 10 states its threshold in dirhams, so it has to be ` +
+      `converted before anything can be compared with it — and no AED rate is on file as at ` +
+      `${asOf.toISOString().slice(0, 10)}. The test has not been made on any of these periods, which is not the ` +
+      `same as their passing it. Record the dirham rate and it will be.`
+    );
+  }
+  return (
+    ` These books are kept in ${currency}, so the AED 10,000 in Article 10 was converted at ${threshold.rate.rate} ` +
+    `— the most recent AED rate on file, dated ${threshold.rate.rateDate} — and each return's movement was tested ` +
+    `against the result.`
+  );
+}
+
+/**
  * Corrections made in this period to returns that have already been filed.
  *
  * `reverse()` refuses a closed period, so a correction to a filed quarter
@@ -753,7 +893,7 @@ export const VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR = 1_000_000n;
  * the period it belonged to into the period somebody noticed, which is exactly
  * what Article 10 exists to stop.
  *
- * Three decisions, all of which matter.
+ * Four decisions, all of which matter.
  *
  * WHAT COUNTS AS FILED. A recorded filing, first: `tax-periods.ts` holds the
  * date each return went, and that is a fact rather than an inference. Where no
@@ -768,6 +908,16 @@ export const VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR = 1_000_000n;
  * and each group is tested on its own. Two errors of six thousand in different
  * quarters are two errors under the threshold; the same two in one quarter are
  * one above it.
+ *
+ * WHAT IT IS MEASURED AGAINST. AED 10,000, brought into the currency the books
+ * are kept in before anything is compared — see `thresholdInBookCurrency`. The
+ * movement is in the book's own money and the Article 10 figure is in dirhams,
+ * and on a book that is not kept in dirhams those are two different quantities:
+ * testing one against the other at face value produces a boolean that looks
+ * like an answer and is a coincidence of the exchange rate. Where the threshold
+ * cannot be converted, `overThreshold` is null and this says the test was not
+ * made, because "we could not tell" and "under it" are not the same news to
+ * give somebody with twenty business days to act.
  *
  * WHAT THIS WILL NOT SAY. Whether a reversal is an error. The ledger cannot
  * tell a mistake from a legitimate credit note under Articles 61 and 62, and it
@@ -784,9 +934,17 @@ export async function correctionsToFiledPeriods(opts: {
   currency: string;
 }): Promise<VoluntaryDisclosure> {
   const currencyDiffers = opts.currency !== "AED";
+  // Read before the corrections themselves, because it decides whether there is
+  // a test to apply to them at all. It is one indexed row, and only on a book
+  // that is not kept in dirhams — a dirham book needs no rate and asks for none.
+  const threshold = await thresholdInBookCurrency({
+    orgId: opts.orgId, entityId: opts.entityId, currency: opts.currency, asOf: opts.to,
+  });
   const empty: VoluntaryDisclosure = {
     thresholdMinor: VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR.toString(),
     currencyDiffers,
+    thresholdInBookCurrencyMinor: threshold.minor?.toString() ?? null,
+    rate: threshold.rate,
     corrections: [],
     byPeriod: [],
     largestMinor: "0",
@@ -899,8 +1057,10 @@ export async function correctionsToFiledPeriods(opts: {
         filedOn: g.filedOn,
         netMinor: g.net.toString(),
         // Size, not sign. Tax overpaid by twelve thousand is as much a
-        // correction to a filed return as tax underpaid by it.
-        overThreshold: size > VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR,
+        // correction to a filed return as tax underpaid by it. And both sides
+        // of the comparison are in the same currency by the time it is made, or
+        // it is not made.
+        overThreshold: threshold.minor === null ? null : size > threshold.minor,
         corrections: g.count,
       };
     })
@@ -914,6 +1074,8 @@ export async function correctionsToFiledPeriods(opts: {
   return {
     thresholdMinor: VOLUNTARY_DISCLOSURE_THRESHOLD_AED_MINOR.toString(),
     currencyDiffers,
+    thresholdInBookCurrencyMinor: threshold.minor?.toString() ?? null,
+    rate: threshold.rate,
     corrections: corrections.sort((a, b) => a.originalDate.localeCompare(b.originalDate)),
     byPeriod,
     largestMinor: largest.toString(),
@@ -925,10 +1087,7 @@ export async function correctionsToFiledPeriods(opts: {
       `AED 10,000 in a filed return; below that the correction goes on the next return. Which of these is an ` +
       `error and which is a credit note under Articles 61 or 62 is not something the ledger can tell, and it does ` +
       `not know when anybody became aware of anything — so this is the list to look at, not an answer.` +
-      (currencyDiffers
-        ? ` These books are kept in ${opts.currency}; the threshold is AED 10,000 and the figures below are not ` +
-          `directly comparable to it.`
-        : ""),
+      thresholdSentence(opts.currency, threshold, opts.to),
   };
 }
 

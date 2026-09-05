@@ -293,6 +293,59 @@ d("attachments and the audit trail", () => {
     expect(rows[0].story).toContain("with nobody recorded");
   });
 
+  /**
+   * The trail and the summary are over two different populations, and the
+   * difference is the whole point of the summary.
+   *
+   * A provenance summary is an assurance figure: "94% of entries name their
+   * actor" is a claim about the record somebody is being asked to rely on. A
+   * draft is not in that record — it is on no statement and no return, nobody
+   * has committed to it and it can still be changed — so counting it moves the
+   * rate on the strength of entries that may never exist. The trail is the
+   * other way round and keeps it, because what somebody left in draft is part
+   * of what happened.
+   */
+  it("counts what is in the books, and reports drafts beside the figures rather than inside them", async () => {
+    // December of its own, so every count below is exactly what this posted.
+    await P("2026-12-02", { memo: "By a person", actorId: "u-alice" });
+    await P("2026-12-03", { memo: "Nobody recorded" });
+
+    // A draft, arriving the way one really does: written to the table without
+    // going through post(), which is the only thing that marks an entry posted.
+    const period = await db.accountingPeriod.findFirstOrThrow({
+      where: { orgId: ORG, entityId: ENT, label: "2026-12" },
+    });
+    const book = await db.book.findFirstOrThrow({ where: { orgId: ORG, entityId: ENT, code: "PRIMARY" } });
+    await db.journalEntry.create({
+      data: {
+        orgId: ORG, entityId: ENT, bookId: book.id, periodId: period.id,
+        series: "GJ", number: "D-9001", entryDate: new Date("2026-12-04"),
+        status: "draft", source: "import", memo: "Left in draft",
+      },
+    });
+
+    const s = await provenanceSummary({ orgId: ORG, entityId: ENT, from: "2026-12-01", to: "2026-12-31" });
+
+    // Two entries in the books, one of which nobody can be traced to. Counting
+    // the draft would report three entries and two attributed — an attribution
+    // rate of two thirds where the books say one half.
+    expect(s.total).toBe(2);
+    expect(s.attributed).toBe(1);
+    expect(s.unattributed).toBe(1);
+    expect(s.drafts).toBe(1);
+
+    // Every breakdown is over the same population as the total, or a panel
+    // reading them side by side shows chips that do not add up to the figure
+    // above them.
+    expect(s.byActorType.reduce((a, x) => a + x.count, 0)).toBe(s.total);
+    expect(s.bySource.reduce((a, x) => a + x.count, 0)).toBe(s.total);
+    expect(s.bySource.map((x) => x.source)).not.toContain("import");
+
+    const rows = await auditTrail({ orgId: ORG, entityId: ENT, from: "2026-12-01", to: "2026-12-31" });
+    expect(rows).toHaveLength(3);
+    expect(rows.find((r) => r.status === "draft")?.reference).toBe("GJ-D-9001");
+  });
+
   it("finds nothing wrong with a healthy ledger", async () => {
     const r = await integrityCheck({ orgId: ORG, entityId: ENT });
     expect(r.checked).toBeGreaterThan(0);

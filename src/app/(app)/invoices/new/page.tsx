@@ -35,6 +35,7 @@ import {
   nextInvoiceNumber,
   persistInvoice,
   recalc,
+  refusedOnCredit,
   saveEntity,
   sendInvoice,
 } from "@/lib/db/repo";
@@ -53,6 +54,11 @@ import { Badge } from "@/components/ui/badge";
 import { Modal } from "@/components/ui/modal";
 import { Sheet } from "@/components/ui/modal";
 import { CustomerPicker } from "@/components/invoice/customer-picker";
+import {
+  captureCreditRefusal,
+  CreditRefusalPanel,
+  type CreditRefusal,
+} from "@/components/invoice/credit-refusal";
 import { InvoicePreview } from "@/components/invoice/invoice-preview";
 import { toast } from "sonner";
 
@@ -67,6 +73,11 @@ export default function InvoiceEditorPage() {
   const [confirmSend, setConfirmSend] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
   const [sending, setSending] = React.useState(false);
+  /* A credit refusal stays in the dialog the person is standing in, with the
+   * figures and the box that answers it, rather than sending them to another
+   * screen to find out what happened. */
+  const [refusal, setRefusal] = React.useState<CreditRefusal | null>(null);
+  const [overrideReason, setOverrideReason] = React.useState("");
 
   // Initialise draft (new / edit / duplicate / credit note)
   React.useEffect(() => {
@@ -165,13 +176,36 @@ export default function InvoiceEditorPage() {
     toast.success("Draft saved", { description: "Autosaved to this device." });
   };
 
-  const doSend = async () => {
+  /* Closing the dialog puts the refusal away with it. Leaving it behind would
+   * show the next press of Send an answer about a check that has not been run
+   * again. */
+  const closeSendDialog = () => {
+    setConfirmSend(false);
+    setRefusal(null);
+    setOverrideReason("");
+  };
+
+  /**
+   * Create and send, in one press.
+   *
+   * Sending a draft finalises it, and finalising is where the customer's credit
+   * limit is checked — so this is one of the doors a credit refusal comes back
+   * through. A refusal leaves the dialog open on the gate's own answer and the
+   * reason box, and the reason is handed straight back to the send route, which
+   * checks the grant before it takes it.
+   */
+  const doSend = async (creditOverrideReason?: string) => {
     setSending(true);
     try {
       await persistInvoice(live);
       await bumpSeqIfNew();
-      const sent = await sendInvoice(live, currentEntity);
+      const sent = await sendInvoice(
+        live,
+        currentEntity,
+        creditOverrideReason ? { creditOverrideReason } : {},
+      );
       setConfirmSend(false);
+      setRefusal(null);
       /*
        * Three different things can have happened and the toast is the only one
        * of them the user reads, so it says which. It used to congratulate them
@@ -190,9 +224,25 @@ export default function InvoiceEditorPage() {
       } else {
         toast.success("Queued for the gateway", { description: `${sent.number} is on its way.` });
       }
+      /* Said separately from what happened to the document, because both are
+       * true and neither substitutes for the other: the override is on the
+       * invoice's timeline whether or not the buyer turned out to be
+       * reachable. */
+      if (creditOverrideReason) {
+        toast.warning(`${sent.number} was sent over a credit refusal`, {
+          description: "The reason, the limit and the grounds are on its timeline.",
+        });
+      }
       router.push(`/invoices/${sent.id}`);
     } catch (e) {
       setSending(false);
+      /* A credit refusal is not a fault in the document and does not close the
+       * dialog: nothing here needs correcting, and the way past it is a reason
+       * from somebody who holds the grant. Everything else does close it. */
+      if (refusedOnCredit(e)) {
+        setRefusal(await captureCreditRefusal(live, (e as Error).message));
+        return;
+      }
       setConfirmSend(false);
       /*
        * A refusal that carries no validation issues came from the pipeline
@@ -492,7 +542,7 @@ export default function InvoiceEditorPage() {
       {/* Send confirmation */}
       <Modal
         open={confirmSend}
-        onClose={() => setConfirmSend(false)}
+        onClose={closeSendDialog}
         title="Send this invoice?"
         size="md"
       >
@@ -548,11 +598,26 @@ export default function InvoiceEditorPage() {
               </span>
             </div>
           )}
+          {/* The refusal stays here, in front of the person who pressed Send,
+              with the figures and the reason box. */}
+          {refusal && (
+            <div className="mt-4 rounded-xl border border-border p-3">
+              <CreditRefusalPanel
+                refusal={refusal}
+                override={{
+                  reason: overrideReason,
+                  setReason: setOverrideReason,
+                  busy: sending,
+                  onConfirm: () => void doSend(overrideReason.trim()),
+                }}
+              />
+            </div>
+          )}
           <div className="mt-6 flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setConfirmSend(false)}>
+            <Button variant="outline" onClick={closeSendDialog}>
               Cancel
             </Button>
-            <Button icon={<Send />} loading={sending} onClick={doSend}>
+            <Button icon={<Send />} loading={sending} onClick={() => void doSend()}>
               Confirm & send
             </Button>
           </div>

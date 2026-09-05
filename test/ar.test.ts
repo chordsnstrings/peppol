@@ -28,9 +28,12 @@ vi.mock("@/lib/server/org-status", async (importOriginal) => {
 import { POST as storePost } from "@/app/api/store/[store]/route";
 import { POST as sessionSend } from "@/app/api/invoices/[id]/send/route";
 import { POST as apiSend } from "@/app/api/v1/invoices/[id]/send/route";
+import { POST as mcpPost } from "@/app/api/mcp/route";
 import { POST as cronSweep } from "@/app/api/cron/tenant-work/route";
 import { MCP_TOOL_BY_NAME } from "@/lib/mcp/tools";
 import { createApiKey } from "@/lib/server/api-key";
+import { issueAccessToken, SCOPE } from "@/lib/server/oauth";
+import { refusedOnCredit, sendInvoice } from "@/lib/db/repo";
 import { runSendPipeline } from "@/lib/server/send";
 import { openBooks, openFiscalYear } from "@/lib/server/ledger/setup";
 import { createCounterparty } from "@/lib/server/ledger/counterparties";
@@ -79,6 +82,87 @@ describe("arSummary", () => {
     // the 90+ bucket should have caught the long-overdue one
     expect(s.buckets.find((b) => b.key === "90+")!.count).toBe(1);
     expect(s.buckets.find((b) => b.key === "current")!.count).toBe(1);
+  });
+});
+
+describe("what the browser's own send posts", () => {
+  /**
+   * `sendInvoice` is the only send the browser has, and it posted no body at
+   * all — so the three screens that go through it (bulk send on the list,
+   * create-and-send in the editor, and the fix-it queue) could not carry a
+   * credit override, and a refusal on any of them was final. The route reads
+   * the reason out of the body, so the body is the whole of the fix.
+   *
+   * No database and no server here: this is about what leaves the browser and
+   * what comes back to the screen from what the route answers.
+   */
+  const posted: { url: string; body: unknown }[] = [];
+  let reply: { status: number; payload: unknown } = { status: 200, payload: {} };
+  /**
+   * The second argument the screens hand it. The route reads none of it — the
+   * tenant comes from the session — and it is built in the hook rather than
+   * here because the entity below is declared further down the file.
+   */
+  let sender: Entity;
+
+  beforeAll(() => {
+    sender = { ...THE_ENTITY, orgId: ORG };
+    vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
+      posted.push({ url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null });
+      return new Response(JSON.stringify(reply.payload), {
+        status: reply.status,
+        headers: { "content-type": "application/json" },
+      });
+    });
+  });
+  afterAll(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("carries a reason when there is one, and an empty body when there is not", async () => {
+    const inv = doc({ id: "browser-send", number: "INV-B1" });
+    reply = { status: 200, payload: { invoice: { ...inv, lifecycleStatus: "SENT" } } };
+
+    await sendInvoice(inv, sender);
+    expect(posted.at(-1)!.url).toBe(`/api/invoices/${inv.id}/send`);
+    expect(posted.at(-1)!.body).toEqual({});
+
+    // Trimmed, because a reason of three spaces is not a reason and the gate
+    // would take it as one.
+    await sendInvoice(inv, sender, { creditOverrideReason: "  Cash on delivery agreed  " });
+    expect(posted.at(-1)!.body).toEqual({ creditOverrideReason: "Cash on delivery agreed" });
+
+    await sendInvoice(inv, sender, { creditOverrideReason: "   " });
+    expect(posted.at(-1)!.body).toEqual({});
+  });
+
+  it("tells a credit refusal from a document fault, which need opposite screens", async () => {
+    const inv = doc({ id: "browser-refused", number: "INV-B2" });
+
+    reply = {
+      status: 409,
+      payload: { error: "INV-B2 was not sent. Marina Works LLC is over their limit by AED 100.00." },
+    };
+    const refusal = await sendInvoice(inv, sender).catch((e: unknown) => e);
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toContain("over their limit");
+    // The screen offers the reason box on this and only this: nothing in the
+    // document is wrong, and the way past it is somebody's name.
+    expect(refusedOnCredit(refusal)).toBe(true);
+
+    // An override tendered by somebody who does not hold the grant comes back
+    // 403 with the credit grounds still on it, so it stays answerable too.
+    reply = { status: 403, payload: { error: "Place and release credit holds. INV-B2 was not sent." } };
+    const denied = await sendInvoice(inv, sender, { creditOverrideReason: "I said so" })
+      .catch((e: unknown) => e);
+    expect(refusedOnCredit(denied)).toBe(true);
+
+    // A blocking issue is the document's fault. Offering to override it would
+    // be offering to send an invoice that fails validation.
+    reply = { status: 422, payload: { issues: [{ code: "BR-08", severity: "ERROR" }] } };
+    const faulty = await sendInvoice(inv, sender).catch((e: unknown) => e);
+    expect(refusedOnCredit(faulty)).toBe(false);
+    expect((faulty as { issues?: unknown[] }).issues).toHaveLength(1);
   });
 });
 
@@ -671,6 +755,63 @@ d("the credit gate at the door every send goes through", () => {
     expect(result.blocked).toBe("NOT_ON_NETWORK");
     const override = (await timelineOf(overridden.id)).find((e) => e.type === "credit_override")!;
     expect(override.actor).toBe(SALIM);
+  });
+
+  it("names the person an MCP sign-in authenticated, and nobody behind a workspace key", async () => {
+    /* The endpoint called `tool.handler(orgId, args)` and dropped the third
+     * argument, so every MCP client was a workspace as far as the tools were
+     * concerned — an assistant signed in as a named person could not send over
+     * a credit refusal, and the access token had carried their user id the
+     * whole time. */
+    const call = (auth: string, invoiceId: string) =>
+      mcpPost(
+        new Request("http://localhost/api/mcp", {
+          method: "POST",
+          headers: { authorization: auth, "content-type": "application/json" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            method: "tools/call",
+            params: {
+              name: "send_invoice",
+              arguments: { invoiceId, creditOverrideReason: "Cash on delivery agreed with the customer" },
+            },
+          }),
+        }),
+      );
+    const answer = async (res: Response) =>
+      ((await res.json()) as { result: { isError?: boolean; content: { text: string }[] } }).result;
+
+    const named = doc({ id: "ar-mcp-oauth", number: "INV-W7" });
+    await seedRecord("invoices", named.id, named, ENT);
+    const token = await issueAccessToken({
+      userId: SALIM,
+      orgId: ORG,
+      clientId: "mcp-test-client",
+      scope: SCOPE,
+      issuer: "http://localhost",
+    });
+
+    const signedIn = await answer(await call(`Bearer ${token}`, named.id));
+
+    expect(signedIn.isError).toBeUndefined();
+    const override = (await timelineOf(named.id)).find((e) => e.type === "credit_override")!;
+    expect(override.actor).toBe(SALIM);
+    expect(override.detail).toContain("Cash on delivery agreed with the customer");
+
+    const keyed = doc({ id: "ar-mcp-key", number: "INV-W8" });
+    await seedRecord("invoices", keyed.id, keyed, ENT);
+    const { plaintext } = await createApiKey(ORG, "Assistant");
+
+    const byKey = await answer(await call(`Bearer ${plaintext}`, keyed.id));
+
+    // A key authenticates a workspace and names nobody, so there is nobody to
+    // hold the grant — and nothing is written to the document either way.
+    expect(byKey.isError).toBe(true);
+    expect(byKey.content[0].text).toContain("nobody to hold");
+    expect(byKey.content[0].text).toContain("ar.credit_hold");
+    expect(await timelineOf(keyed.id)).toEqual([]);
+    expect((await storedRow<Invoice>("invoices", keyed.id))!.lifecycleStatus).toBe("DRAFT");
   });
 
   it("reports the tenant whose recurring invoices were all refused, which used to look like nothing due", async () => {

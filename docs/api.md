@@ -119,6 +119,30 @@ The blocking issues that make a send answer `422` are these same `issues`, so a
 client can find the missing address or the missing rate before it creates
 anything.
 
+### `GET /api/v1/usage`
+This year's billing meter for one entity. Query: `entityId` (required).
+
+```json
+{
+  "entityId": "ent_…",
+  "year": 2026,
+  "used": 37,
+  "included": 100,
+  "plan": "FREE_MANDATE",
+  "remaining": 63,
+  "overage": 0
+}
+```
+
+`used` counts billable exchanges — one per successful transmission, idempotent
+per invoice, so a re-send is not a second one. `included` is the allowance in
+force for the workspace, which is the plan's unless an operator has granted more.
+`remaining` is floored at zero and `overage` is what has been used past the
+allowance, so on an entity that is over you get `"remaining": 0` and a non-zero
+`overage` rather than a negative number to interpret.
+
+An `entityId` this workspace does not have is `404`, not a meter reading of nought.
+
 ## Errors
 
 - `400` — `entityId` is missing.
@@ -213,7 +237,10 @@ Each successful transmission counts one billable exchange against the entity's
 yearly allowance. MD 64 mandates 100 free exchanges per entity per year —
 compliance never stops for a billing issue.
 
-There is no `/api/v1` endpoint for the meter yet. `GET /api/usage?entityId=…`
-reads it, but it authenticates a **browser session** and will refuse an API key;
-the figures are on **Settings → Billing**, and the MCP `get_usage` tool returns
-them to a token-authenticated client (see `docs/mcp.md`).
+Read the meter with `GET /api/v1/usage?entityId=…` above, on the same bearer key
+as everything else here. The same figures are on **Settings → Billing** and from
+the MCP `get_usage` tool (see `docs/mcp.md`).
+
+`GET /api/usage`, without the `/v1`, is the app's own route for that settings
+screen and authenticates a **browser session** — it will refuse a key. It is not
+part of this API.
