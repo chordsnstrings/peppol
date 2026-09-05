@@ -396,11 +396,12 @@ async function attributeDocuments(orgId: string, docs: Map<string, DocFacts>, pa
  * movement on 1100 again to reach them buys nothing. On the notification
  * centre it was the third full read of that account in one request.
  *
- * What the ageing does not carry is the journal reference of the entry that
- * opened each item, so an item taken this way names the document and not the
- * journal. Only the dunning plan takes this route, only the notification
- * centre asks it to, and that row reports the totals and the rung — no caller
- * that shows an item's reference passes shared reads.
+ * The ageing carries the journal reference of the entry that opened each item,
+ * so an item taken this way is the same item the ledger read gives. It did not
+ * always: the field was added to `receivablesAgeing` for exactly this, because
+ * a route that is a shortcut for the same answer has to give the same answer,
+ * and an empty reference here would have made the dunning plan quietly depend
+ * on which way it had been reached.
  *
  * `MAX_LEDGER_MOVEMENTS` does not guard this route, and does not need to. The
  * ageing is the report the trial balance backs and it is read whole on the same
@@ -428,7 +429,7 @@ async function agedOpenItems(opts: {
       // terms, and a date invented here would age an invoice against terms
       // nobody agreed to.
       due: item.dueDate === null ? null : day(item.dueDate),
-      reference: "",
+      reference: item.reference,
       outstanding: BigInt(item.outstandingMinor),
     });
   }
