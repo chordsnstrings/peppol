@@ -119,9 +119,43 @@ export default function StatementsPage() {
             <div className="sw-scroll">
               <table className="sw-table">
                 <caption className="sr-only">Balance sheet as at {bs.asOf}</caption>
-                <Rows section={bs.assets} currency={bs.currency} />
+                {/*
+                  * IAS 1.60 asks for the split, and the split is where the
+                  * reader's questions actually are: what has to be found within
+                  * the year, and what is funded for longer. The server cuts it
+                  * from the chart's own hierarchy — a code band was the guess
+                  * that put deferred tax in the wrong half — so the screen
+                  * draws what it is sent rather than re-deciding it here.
+                  *
+                  * "Assets not classified" is rendered only when it holds
+                  * something. An empty section under that heading reads as a
+                  * finding about the chart when it is only a section with
+                  * nothing in it.
+                  */}
+                <Rows section={bs.currentAssets} currency={bs.currency} />
+                <Rows section={bs.nonCurrentAssets} currency={bs.currency} />
+                {bs.unclassifiedAssets.lines.length > 0 && (
+                  <Rows section={bs.unclassifiedAssets} currency={bs.currency} />
+                )}
                 <Subtotal label="Total assets" minor={bs.totalAssetsMinor} currency={bs.currency} />
-                <Rows section={bs.liabilities} currency={bs.currency} />
+                <Rows section={bs.currentLiabilities} currency={bs.currency} />
+                {/*
+                  * Net current assets sits directly under current liabilities,
+                  * where it is the subtraction the two rows above it have just
+                  * made. Anywhere else it is a number the reader has to take on
+                  * trust.
+                  */}
+                <Subtotal
+                  label="Net current assets"
+                  minor={bs.netCurrentAssetsMinor}
+                  currency={bs.currency}
+                  note="current assets less current liabilities"
+                />
+                <Rows section={bs.nonCurrentLiabilities} currency={bs.currency} />
+                {bs.unclassifiedLiabilities.lines.length > 0 && (
+                  <Rows section={bs.unclassifiedLiabilities} currency={bs.currency} />
+                )}
+                <Subtotal label="Total liabilities" minor={bs.liabilities.totalMinor} currency={bs.currency} />
                 <Rows section={bs.equity} currency={bs.currency} />
                 <tfoot>
                   <tr>

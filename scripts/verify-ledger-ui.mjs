@@ -88,13 +88,26 @@ async function settledBlocker() {
   return (await el.innerText().catch(() => "")).trim();
 }
 
+/*
+ * A goto issued into a page that is still doing its own client-side work is
+ * cancelled by it — as ERR_ABORTED where the request never started, and as
+ * "interrupted by another navigation" where the app router had already pushed
+ * a route of its own. Both are the same thing: this suite arrived a beat early,
+ * which is a fact about the suite and not about the product. Waiting for the
+ * navigation already in flight and asking again is what a person does; letting
+ * it through reports the race as a defect.
+ */
+const NAVIGATION_RACE = /ERR_ABORTED|interrupted by another navigation/;
+
 async function go(url) {
-  try {
-    return await page.goto(url, { waitUntil: "domcontentloaded" });
-  } catch (e) {
-    if (!/ERR_ABORTED/.test(String(e))) throw e;
-    await page.waitForLoadState("domcontentloaded").catch(() => {});
-    return await page.goto(url, { waitUntil: "domcontentloaded" });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await page.goto(url, { waitUntil: "domcontentloaded" });
+    } catch (e) {
+      if (attempt >= 2 || !NAVIGATION_RACE.test(String(e))) throw e;
+      await page.waitForLoadState("domcontentloaded").catch(() => {});
+      await page.waitForTimeout(250);
+    }
   }
 }
 
@@ -227,8 +240,33 @@ try {
   const suggestion = await page.locator('input[aria-label="Line 2 credit"]').getAttribute("placeholder");
   check("next empty line offers the balancing figure", suggestion === "2500.00", String(suggestion));
 
-  // Line 2: a minus typed into Debit should move itself to Credit.
+  /* A negative amount, while the cell is still being typed in.
+   *
+   * `fill` above leaves every cell, because that is what a person does — but
+   * leaving the cell is exactly what moves a minus from Debit to Credit, so a
+   * suite that only ever fills-and-leaves never sees the state in between. It
+   * matters: a negative debit nets against a positive one, so 2,500 and -2,500
+   * add to nought in the SAME column. The difference is nil, the totals row
+   * reads 0.00 against 0.00, every balance check passes, and the grid used to
+   * say "ready to post" for an entry `post()` answers 422 to with "use the
+   * debit/credit side rather than a negative amount". The screen saying yes
+   * while the server says no is the one thing this blocker exists to prevent. */
   await fill(page.locator('input[aria-label="Line 2 account"]'), "3000");
+  const negCell = page.locator('input[aria-label="Line 2 debit"]');
+  await negCell.focus();
+  await negCell.evaluate((el) => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set.call(el, "-2500");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.waitForTimeout(200);
+  const negBlocker = await page.locator('[data-testid="blocker"]').innerText().catch(() => "");
+  check(
+    "a negative amount is refused while it is still a negative amount",
+    /negative amount/i.test(negBlocker),
+    negBlocker || "(no blocker — the grid called it ready)",
+  );
+
+  // Line 2: a minus typed into Debit should move itself to Credit.
   await fill(page.locator('input[aria-label="Line 2 debit"]'), "-2500");
   await page.locator('input[aria-label="Line 2 debit"]').blur();
   await page.waitForTimeout(150);
@@ -408,6 +446,22 @@ try {
   // still running. Reading only closed periods would show a zero here, which
   // is how the current month used to vanish from the statements.
   check("and includes the period that has not closed yet", liabEq === "2,500.00", liabEq);
+  /* The IAS 1.60 split, on the screen and not only in the payload.
+   *
+   * `balanceSheet` computed currentAssets, nonCurrentAssets and their liability
+   * twins, the screen declared every one of them in its own types, and it drew
+   * the flat sections it had always drawn — so the split existed everywhere
+   * except where somebody would read it, and "Total assets" printed twice
+   * because the section's own total row and the subtotal beneath it said the
+   * same words. A payload nobody renders is not a feature. */
+  const bsText = await page.locator("table").last().innerText();
+  // Case-insensitively: `sw-label` uppercases the section headings in CSS, and
+  // innerText returns them as rendered.
+  const totalAssetsRows = (bsText.match(/Total assets/gi) ?? []).length;
+  check("the balance sheet splits current from non-current", /current assets/i.test(bsText) && /non-current assets/i.test(bsText), bsText.slice(0, 60).replace(/\n/g, " · "));
+  check("and shows net current assets under the two it subtracts", /net current assets/i.test(bsText));
+  check("and says 'Total assets' once", totalAssetsRows === 1, `${totalAssetsRows} rows`);
+
   const bsNote = await page.locator('[data-testid="bs-note"]').innerText();
   check("and explains where this year's result sits", /earned so far this year/.test(bsNote), bsNote.slice(0, 70));
 

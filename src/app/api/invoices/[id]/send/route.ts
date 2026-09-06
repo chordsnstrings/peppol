@@ -1,11 +1,7 @@
 import { requireSession } from "@/lib/server/session";
 import { json, handleError } from "@/lib/server/http";
-import { getRecord } from "@/lib/server/store";
 import { ledgerJson } from "@/lib/server/ledger/serialize";
-import { invoiceCreditGate } from "@/lib/server/ledger/credit-control";
-import { requirePermission } from "@/lib/server/ledger/permissions";
 import { runSendPipeline } from "@/lib/server/send";
-import type { Invoice } from "@/lib/domain/types";
 
 export const runtime = "nodejs";
 
@@ -26,42 +22,6 @@ export const runtime = "nodejs";
  * the limit, the exposure and the grounds in it before anything is transmitted.
  */
 
-/**
- * Where the customer stands, on the refusal itself.
- *
- * `runSendPipeline` answers a credit refusal with one sentence and nothing
- * else — it has to, because an API client, the recurring runner and the nightly
- * sweep have no panel to draw a gate in. Every screen that does draw one then
- * went back to `GET /api/ledger/credit-control/invoice` to itemise the limit,
- * the exposure and the grounds: a second round trip for figures this request
- * had in its hand a moment earlier, and one whose answer belongs to a later
- * moment than the refusal it is drawn beneath.
- *
- * So the read is made here, in the request that refused, and the screens read
- * the gate off the answer. It is still a second reading of the gate rather than
- * the object the pipeline decided on — `SendOutcome` carries the sentence and
- * not the gate — so the sentence stays the refusal and these figures are the
- * standing beside it, which is exactly what the panel says of them.
- *
- * Null wherever it cannot be had, rather than throwing: the refusal is the
- * news, and losing it to a fault in a second read would drop the reason the
- * sale stopped in favour of a complaint about a courtesy.
- */
-async function standingBehindRefusal(orgId: string, userId: string, invoiceId: string): Promise<unknown> {
-  try {
-    const invoice = await getRecord<Invoice>(orgId, "invoices", invoiceId);
-    if (!invoice) return null;
-    /* The same grant, scoped to the same entity, that the read-only credit
-     * check on `/api/ledger/credit-control/invoice` asks for — this is that
-     * read, made from here. Somebody who may send but may not read the books
-     * keeps the pipeline's sentence, which names the limit and the exposure in
-     * prose anyway. */
-    await requirePermission({ orgId, userId, entityId: invoice.entityId, permission: "ledger.read" });
-    return ledgerJson(await invoiceCreditGate({ orgId, entityId: invoice.entityId, invoice }));
-  } catch {
-    return null;
-  }
-}
 
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   try {
@@ -81,11 +41,20 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
        * travels on both, the way the finalisation route sends it with its own
        * 409 — an access refusal that replaced the credit grounds would leave
        * the person looking at a sale stopped for a reason nobody restated. */
-      const gate =
-        outcome.status === 409 || outcome.status === 403
-          ? await standingBehindRefusal(orgId, userId, id)
-          : null;
-      return json({ error: outcome.error, issues: outcome.issues, ...(gate ? { gate } : {}) }, outcome.status);
+      /* The gate the pipeline decided on, not a second reading of it.
+       *
+       * This used to re-run the credit check from here, which cost a round trip
+       * and — worse — answered a moment later than the refusal did, so a screen
+       * could draw figures that did not add up to the sentence above them. The
+       * outcome carries it now. */
+      return json(
+        {
+          error: outcome.error,
+          issues: outcome.issues,
+          ...(outcome.creditGate ? { gate: ledgerJson(outcome.creditGate) } : {}),
+        },
+        outcome.status,
+      );
     }
     return json({ invoice: outcome.invoice, blocked: outcome.blocked });
   } catch (e) {

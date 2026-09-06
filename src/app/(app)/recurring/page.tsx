@@ -145,13 +145,22 @@ export default function RecurringPage() {
         run.notSent.length > 0
           ? `${run.notSent.length} stopped by credit control — the reasons are below.`
           : null;
-      const description = [run.sent > 0 ? `${run.sent} sent automatically.` : null, stopped]
+      /* A run raises at most a fixed number of invoices per template, so a
+       * template three months behind can finish a run still behind — and the
+       * answer used to look exactly like one that had caught up. Saying so is
+       * the difference between a schedule somebody trusts and one that quietly
+       * stops producing. */
+      const behind =
+        run.stillBehind.length > 0
+          ? `${run.stillBehind.length} template${run.stillBehind.length === 1 ? " is" : "s are"} still behind — run it again to continue.`
+          : null;
+      const description = [run.sent > 0 ? `${run.sent} sent automatically.` : null, stopped, behind]
         .filter(Boolean)
         .join(" ");
       const title = run.generated === 0 ? "Nothing due" : `Generated ${run.generated} invoice${run.generated === 1 ? "" : "s"}`;
       /* A run that stopped a sale is not a success, whatever else it managed.
        * Congratulating somebody on it is how the refusal below goes unread. */
-      if (stopped) toast.warning(title, { description });
+      if (stopped || behind) toast.warning(title, { description });
       else toast.success(title, { description: description || undefined });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Couldn't run");

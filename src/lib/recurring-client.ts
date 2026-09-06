@@ -24,6 +24,13 @@ export interface RecurringRun {
   sent: number;
   /** Every autosend the run raised and could not send, each with its reason. */
   notSent: RecurringRefusal[];
+  /**
+   * Templates still behind after the run's catch-up cap, with how many periods
+   * each still owes. Real news with no screen before this: a run that stops at
+   * the cap answers exactly like one that finished, so a template three months
+   * behind looked caught up until somebody noticed the invoices were missing.
+   */
+  stillBehind: { id: string; periods: number }[];
 }
 
 /**
@@ -58,10 +65,18 @@ export async function runRecurring(creditOverrideReason?: string): Promise<Recur
     generated?: number;
     sent?: number;
     notSent?: RecurringRefusal[];
+    stillBehind?: { id: string; periods: number }[];
   };
   if (!res.ok) throw new Error(body.error ?? "Couldn't run recurring");
   ["invoices", "recurring", "invoiceEvents", "notifications", "entities"].forEach((s) =>
     touch(s as Parameters<typeof touch>[0]),
   );
-  return { generated: body.generated ?? 0, sent: body.sent ?? 0, notSent: body.notSent ?? [] };
+  // Absent keys are normalised to empty rather than left undefined, so a caller
+  // reads "nothing refused" as a fact rather than as a field it forgot to check.
+  return {
+    generated: body.generated ?? 0,
+    sent: body.sent ?? 0,
+    notSent: body.notSent ?? [],
+    stillBehind: body.stillBehind ?? [],
+  };
 }

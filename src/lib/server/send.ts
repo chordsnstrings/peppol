@@ -32,6 +32,17 @@ export interface SendOutcome {
    * the environment.
    */
   simulated?: boolean;
+  /**
+   * The credit check that refused, where one did.
+   *
+   * The sentence alone is enough to tell somebody the sale stopped; it is not
+   * enough to draw the panel that lets them do something about it. Without this
+   * every screen went back to the credit-control route for the limit, the
+   * exposure and the grounds — a second request, answering a moment later, so a
+   * user could be shown figures that did not add up to the refusal in front of
+   * them. This is the gate the pipeline actually decided on.
+   */
+  creditGate?: InvoiceCreditGate;
 }
 
 /**
@@ -199,10 +210,21 @@ export async function runSendPipeline(orgId: string, invoiceId: string, opts: Se
           denial = e.message;
         }
       }
-      if (denial) return { ok: false, status: 403, error: `${denial} ${creditRefusal(gate)}` };
+      /* The gate as it stood when the override was refused: not allowed, and
+       * not overridden, because the person who tendered the reason could not
+       * hold it. Reporting `overrode: true` here would draw a panel saying the
+       * refusal had been answered when it had not. */
+      if (denial) {
+        return {
+          ok: false,
+          status: 403,
+          error: `${denial} ${creditRefusal(gate)}`,
+          creditGate: { ...gate, allowed: false, overrode: false, override: null },
+        };
+      }
     }
 
-    if (!gate.allowed) return { ok: false, status: 409, error: creditRefusal(gate) };
+    if (!gate.allowed) return { ok: false, status: 409, error: creditRefusal(gate), creditGate: gate };
 
     /* Written before anything is submitted, so a failure between the two leaves
      * a recorded override and an unsent draft rather than a transmitted invoice

@@ -164,7 +164,7 @@ export async function POST(req: Request) {
             notSent,
             notSentNote:
               `${notSent.length} invoice${notSent.length === 1 ? " was" : "s were"} raised and not sent. ` +
-              `Each is a draft on its own screen, where the reason below can be answered.`,
+              `Each is a draft, and the refusal on it can be answered here.`,
           }
         : {}),
       ...(stillBehind.length

@@ -141,7 +141,18 @@ export function EntryGrid() {
     const account = resolve(r.account);
     const debit = parseAmount(r.debit, CURRENCY);
     const credit = parseAmount(r.credit, CURRENCY);
-    return { row: r, account, debit, credit, bad: debit === null || credit === null };
+    return {
+      row: r,
+      account,
+      debit,
+      credit,
+      bad: debit === null || credit === null,
+      // A minus is moved to the other column when the cell is left, but that is
+      // a courtesy and it only fires on blur. Pressing Post straight from the
+      // cell keeps the minus, and `post()` refuses it — so the state has to be
+      // named here rather than left to the server.
+      negative: (debit ?? 0n) < 0n || (credit ?? 0n) < 0n,
+    };
   });
 
   const totalDebit = parsed.reduce((a, p) => a + (p.debit ?? 0n), 0n);
@@ -157,6 +168,18 @@ export function EntryGrid() {
   const blocker: string | null = (() => {
     if (!entityId) return "Choose an entity first.";
     if (parsed.some((p) => p.bad)) return "One of the amounts is not a number.";
+    /* A negative debit nets against a positive one, so two lines of 2,500 and
+     * -2,500 add to nought in the same column and every balance check passes:
+     * the difference is nil, the totals row reads 0.00 against 0.00, and the
+     * grid said "ready to post" for an entry `post()` answers 422 to. The
+     * refusal is worded as the ledger words it, and names the account, because
+     * the next thing the person does is look at that row. */
+    const neg = parsed.find((p) => p.negative);
+    if (neg) {
+      return neg.account
+        ? `Use the debit or the credit column rather than a negative amount on ${neg.account.code} ${neg.account.name}. A minus typed into Debit moves itself to Credit when you leave the cell.`
+        : "Use the debit or the credit column rather than a negative amount. A minus typed into Debit moves itself to Credit when you leave the cell.";
+    }
     // Once anything is keyed, the difference is the more useful message: it
     // names the amount to type next, which is also how the second line appears.
     if (filled.length === 1 && difference !== 0n) {
