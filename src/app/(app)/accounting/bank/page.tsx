@@ -34,7 +34,7 @@ interface Statement {
 }
 interface MatchedPair {
   bankLineId: string; postedOn: string; description: string; amountMinor: string;
-  matchedAt: string | null; journalLineId: string | null; reference: string | null;
+  journalLineId: string | null; reference: string | null;
   entryDate: string | null; memo: string | null; entryStatus: string | null; reversedBy: string | null;
 }
 interface Suggestion {

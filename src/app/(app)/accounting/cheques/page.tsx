@@ -25,6 +25,14 @@ type ChequeStatus = "held" | "deposited" | "cleared" | "bounced" | "returned" | 
 type DueBucket = "overdue" | "d0_30" | "d31_60" | "d61_90" | "over90";
 type Direction = "RECEIVED" | "ISSUED";
 
+/**
+ * A cheque as the register hands it over, minus the parts of that payload this
+ * screen has no business reading. The row on the wire also carries the entry
+ * ids of the opening, clearing and bouncing journals; they are not declared
+ * here because every journal a cheque raised is reached through its event
+ * history instead, which has a row per event — the re-presentation, the return
+ * and the cancellation included — and links each to the entry it raised.
+ */
 interface ChequeRow {
   id: string;
   direction: Direction;
@@ -32,7 +40,6 @@ interface ChequeRow {
   bankName: string | null;
   bankAccount: string;
   counterparty: string;
-  counterpartyId: string | null;
   writtenOn: string;
   dueOn: string;
   amountMinor: string;
@@ -45,9 +52,6 @@ interface ChequeRow {
   bucket: DueBucket;
   outstanding: boolean;
   bounceCount: number;
-  heldEntryId: string | null;
-  clearedEntryId: string | null;
-  bouncedEntryId: string | null;
   accountCode: string;
 }
 
@@ -78,8 +82,6 @@ interface DirectionRegister {
   heldMinor: string;
   depositedMinor: string;
   outstandingMinor: string;
-  clearedMinor: string;
-  bouncedMinor: string;
   buckets: Record<DueBucket, string>;
   /** The outstanding paper as it is written, never added across currencies. */
   byCurrency: CurrencyTotal[];
@@ -1007,14 +1009,22 @@ function ChequePanel({ detail, busy, onAct }: {
               </tr>
             </thead>
             <tbody>
+              {/* The reference is the link text and the entry id is the link:
+                  /accounting/journals opens the entry named in `entry` and
+                  scrolls to it, where the reference alone would leave somebody
+                  reading a day's journals for the one this event raised. */}
               {detail.history.map((h, i) => (
                 <tr key={`${h.on}-${h.kind}-${i}`} data-testid={`event-${i}`}>
                   <td>{h.on}</td>
                   <td style={{ color: "var(--sw-fg-muted)" }}>{h.kind}</td>
                   <td className="max-w-0 truncate">{h.detail ?? <span className="sw-zero">–</span>}</td>
                   <td>
-                    {h.reference ? (
-                      <Link href="/accounting/journals" className="sw-link sw-code" style={{ fontSize: "0.75rem" }}>
+                    {h.entryId && h.reference ? (
+                      <Link
+                        href={`/accounting/journals?entry=${encodeURIComponent(h.entryId)}`}
+                        className="sw-link sw-code"
+                        style={{ fontSize: "0.75rem" }}
+                      >
                         {h.reference}
                       </Link>
                     ) : (

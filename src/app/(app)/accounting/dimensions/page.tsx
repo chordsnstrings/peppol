@@ -6,12 +6,16 @@ import { api, ApiError, useEntityId, useLedgerQuery } from "@/components/ledger/
 import { Figure, PageHead, Panel, ErrorNote, Loading, Empty } from "@/components/ledger/primitives";
 
 interface Column { key: string; label: string; isUnallocated: boolean }
+/**
+ * Only the presented figures. The route also returns the raw debit-positive
+ * balance per column, which this screen deliberately never draws: a profit and
+ * loss reads on the natural side, and putting both conventions in one table is
+ * how a reader comes to distrust the signs.
+ */
 interface Line {
   code: string; name: string; nameAr: string | null;
-  balanceMinor: Record<string, string>;
   presentedMinor: Record<string, string>;
   totalPresentedMinor: string;
-  totalBalanceMinor: string;
 }
 interface Section {
   key: string; label: string; lines: Line[];
@@ -20,7 +24,7 @@ interface Section {
 }
 interface DimPL {
   from: string; to: string; currency: string;
-  dimensionCode: string; dimensionName: string;
+  dimensionName: string;
   columns: Column[];
   revenue: Section; costOfSales: Section; expenses: Section;
   grossProfitMinor: Record<string, string>;

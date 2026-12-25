@@ -54,8 +54,6 @@ interface Person {
   employeeCode: string;
   minutes: number;
   billableMinutes: number;
-  invoicedMinutes: number;
-  writtenOffMinutes: number;
   chargeableMinor: string;
   invoicedMinor: string;
   writtenOffMinor: string;

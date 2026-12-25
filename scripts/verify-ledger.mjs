@@ -1,6 +1,25 @@
 /* Proves the ledger's database-enforced invariants. Every assertion here must
    FAIL at the database — not in application code. */
+import { readFileSync, existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { PrismaClient } from '@prisma/client';
+
+/*
+ * Load .env, for the reason vitest.config.ts gives at length for doing the
+ * same: node does not read it, and this script's DATABASE_URL used to arrive
+ * only as a side effect of importing the generated Prisma client, which reads
+ * .env when it is first imported. That stopped being true, and the suite then
+ * died on a stack trace about an environment variable rather than reporting
+ * anything about the ledger. CI passes the variable in explicitly; a checkout
+ * has it in .env; neither should depend on an import order.
+ */
+for (const line of existsSync(resolve(process.cwd(), '.env'))
+  ? readFileSync(resolve(process.cwd(), '.env'), 'utf8').split(/\r?\n/)
+  : []) {
+  const m = /^\s*([A-Z0-9_]+)\s*=\s*(.*)$/i.exec(line);
+  if (!m || process.env[m[1]] !== undefined) continue;
+  process.env[m[1]] = m[2].replace(/^["']|["']$/g, '');
+}
 const db = new PrismaClient();
 const ORG = 'test-org-' + process.pid, ENT = 'test-entity-' + process.pid;
 let pass = 0, fail = 0;

@@ -309,29 +309,63 @@ d("document numbering administration", () => {
       return n;
     };
 
-    // The clock cannot be moved, so the financial calendar is moved under it:
-    // both years below contain today, so each is in turn the year a number
-    // issued now belongs to.
-    await db.$executeRawUnsafe(`UPDATE "FiscalYear" SET "endsOn" = DATE '2026-01-31' WHERE "orgId" = '${ORG}' AND label = '2026'`);
+    /*
+     * The clock cannot be moved, so the financial calendar is moved under it —
+     * and it is moved RELATIVE TO TODAY rather than to dates typed in.
+     *
+     * This test first carried a prior year of 2025-10-01 to 2026-09-30 and
+     * asserted it held today. It did, for as long as today was inside it, and
+     * then the real date walked out the far end and the test failed with
+     * "expected 2026 to be 2025" — which says nothing about numbering and
+     * everything about when it was run. A test that only passes for part of
+     * the year fails on a date nobody chose.
+     *
+     * So both windows are cut from CURRENT_DATE, and the years expected are
+     * read off the same source. What is being asserted is unchanged: the cycle
+     * follows the latest-starting fiscal year that contains today, and the
+     * year in the reference follows the cycle.
+     */
+    const [{ today }] = await db.$queryRaw<{ today: string }[]>`SELECT CURRENT_DATE::text AS today`;
+    const thisYear = today.slice(0, 4);
+    const lastYear = String(Number(thisYear) - 1);
+
+    // The prior year opens on the first of last year and runs a month past
+    // today, so it holds today whenever this runs.
     await db.$executeRawUnsafe(
       `INSERT INTO "FiscalYear" (id, "orgId", "entityId", label, "startsOn", "endsOn", status)
-       VALUES ('fy-num-prior', '${ORG}', '${ENT}', 'prior', DATE '2025-10-01', DATE '2026-09-30', 'open')`,
+       VALUES ('fy-num-prior', '${ORG}', '${ENT}', 'prior',
+               date_trunc('year', CURRENT_DATE)::date - INTERVAL '1 year',
+               CURRENT_DATE + INTERVAL '1 month', 'open')`,
+    );
+    // And the later year is put wholly behind today, so it cannot be the one
+    // chosen until it is moved.
+    await db.$executeRawUnsafe(
+      `UPDATE "FiscalYear"
+          SET "startsOn" = CURRENT_DATE - INTERVAL '2 months',
+              "endsOn"   = CURRENT_DATE - INTERVAL '1 month'
+        WHERE "orgId" = '${ORG}' AND label = '2026'`,
     );
     const before = await currentCycle(ORG, ENT);
-    expect(before.year).toBe("2025");
-    expect(await take()).toBe("INV-2025-0001");
-    expect(await take()).toBe("INV-2025-0002");
+    expect(before.year).toBe(lastYear);
+    expect(await take()).toBe(`INV-${lastYear}-0001`);
+    expect(await take()).toBe(`INV-${lastYear}-0002`);
 
-    // The year turns.
-    await db.$executeRawUnsafe(`UPDATE "FiscalYear" SET "endsOn" = DATE '2026-12-31' WHERE "orgId" = '${ORG}' AND label = '2026'`);
+    // The year turns: the later year opens on the first of this year and now
+    // holds today too, so it is the one the cycle follows.
+    await db.$executeRawUnsafe(
+      `UPDATE "FiscalYear"
+          SET "startsOn" = date_trunc('year', CURRENT_DATE)::date,
+              "endsOn"   = CURRENT_DATE + INTERVAL '1 month'
+        WHERE "orgId" = '${ORG}' AND label = '2026'`,
+    );
     const after = await currentCycle(ORG, ENT);
-    expect(after.year).toBe("2026");
-    expect(await take()).toBe("INV-2026-0001");
-    expect(await take()).toBe("INV-2026-0002");
+    expect(after.year).toBe(thisYear);
+    expect(await take()).toBe(`INV-${thisYear}-0001`);
+    expect(await take()).toBe(`INV-${thisYear}-0002`);
 
     // Which is the whole point of refusing a restart without the year: the
     // counter came back to 1 and the reference did not.
-    expect("INV-2026-0001").not.toBe("INV-2025-0001");
+    expect(`INV-${thisYear}-0001`).not.toBe(`INV-${lastYear}-0001`);
 
     await db.$executeRawUnsafe(`DELETE FROM "FiscalYear" WHERE id = 'fy-num-prior'`);
   });

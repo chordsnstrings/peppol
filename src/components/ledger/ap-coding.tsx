@@ -21,16 +21,26 @@ import type { Invoice, InvoiceLine, TaxProfileCode } from "@/lib/domain/types";
  * screen rather than three screens of their own.
  */
 
+/**
+ * The chart as these panels read it.
+ *
+ * Narrower than what `/api/ledger/accounts` returns, deliberately. Both hooks
+ * below ask for `postable=1`, which the route answers by putting
+ * `isPostable: true, status: "active"` into the query itself, so declaring
+ * those two here would restate a filter the payload cannot contradict.
+ * `isControl` is left out for a different reason: `postBill` posts with source
+ * `bill`, and the control-account bar in post.ts is raised only against manual
+ * journals — 1200 Inventory is a control account and is still exactly where a
+ * purchase of stock lands, as the filter below says. The Arabic name belongs on
+ * the chart screen, which gives it a column of its own; a dropdown option that
+ * ran the two names together would be harder to read, not more complete.
+ */
 export interface ChartAccount {
   id: string;
   code: string;
   name: string;
-  nameAr: string | null;
   type: string;
   subtype: string | null;
-  isPostable: boolean;
-  isControl: boolean;
-  status: string;
 }
 
 /**

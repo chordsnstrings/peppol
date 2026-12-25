@@ -34,7 +34,6 @@ interface WipRow {
 interface Wip {
   asOf: string; from: string; currency: string; basis: string; rows: WipRow[];
   totalCostMinor: string; totalInvoicedMinor: string; totalWipMinor: string;
-  excludedStatuses: string[];
 }
 interface BudgetRevision {
   id: string; priorMinor: string; budgetMinor: string; movementMinor: string;

@@ -8,7 +8,7 @@ import { useAsk } from "@/components/ledger/ask";
 import { fmtMinor, parseAmount, toInput } from "@/lib/ledger/format";
 
 interface Payslip {
-  employeeId: string; code: string; name: string;
+  code: string; name: string;
   daysOnPayroll: number; daysInMonth: number;
   basicMinor: string; allowancesMinor: string; overtimeMinor: string;
   deductionsMinor: string; grossMinor: string; netMinor: string; gratuityMinor: string;

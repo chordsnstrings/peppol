@@ -301,7 +301,7 @@ export function Attachments({
                 <th style={{ minWidth: "14rem" }}>File</th>
                 <th style={{ width: "6rem" }}>Type</th>
                 <th className="sw-num" style={{ width: "6rem" }}>Size</th>
-                <th style={{ width: "7rem" }}>Attached</th>
+                <th style={{ width: "8rem" }}>Attached</th>
                 <th style={{ width: "10rem" }}>Hash</th>
                 <th style={{ width: "14rem" }}><span className="sr-only">Actions</span></th>
               </tr>
@@ -314,7 +314,28 @@ export function Attachments({
                     <td className="max-w-0 truncate" title={row.filename}>{row.filename}</td>
                     <td className="sw-sub">{row.mimeType}</td>
                     <td className="sw-num">{size(row.sizeBytes)}</td>
-                    <td>{row.uploadedAt.slice(0, 10)}</td>
+                    <td>
+                      {row.uploadedAt.slice(0, 10)}
+                      {/* Who attached it, under when. Attaching writes no
+                          audit event, so this row is the only place in the
+                          product the person behind a piece of evidence appears
+                          — and the detach dialog already promises the uploader
+                          is on the record. It is the user id, the way the audit
+                          trail prints an actor, because no read publishes names
+                          to this panel; truncated like the hash beside it, with
+                          all of it in the title. A row stamped with no uploader
+                          says nothing rather than "unknown". */}
+                      {row.uploadedBy && (
+                        <div
+                          className="sw-sub"
+                          style={{ fontFamily: "var(--sw-font-mono)", fontSize: "0.6875rem" }}
+                          title={`Attached by ${row.uploadedBy}`}
+                        >
+                          {row.uploadedBy.slice(0, 12)}
+                          {row.uploadedBy.length > 12 && "…"}
+                        </div>
+                      )}
+                    </td>
                     <td>
                       {/* The hash is the whole point of the record; the first
                           twelve characters are enough to compare by eye, and

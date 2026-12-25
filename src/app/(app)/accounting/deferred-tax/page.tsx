@@ -39,8 +39,6 @@ interface MeasuredItem {
   kind: "taxable" | "deductible" | "none";
   rateBps: number;
   unrecognisedMinor: string;
-  recognisedDifferenceMinor: string;
-  grossTaxMinor: string;
   unrecognisedTaxMinor: string;
   taxMinor: string;
   note: string | null;

@@ -44,8 +44,9 @@ interface RunResult {
   templatesPosted: number;
   totalMinor: string;
   posted: {
-    code: string; name: string; reference: string; amountMinor: string;
-    reversalReference: string | null; reversesOn: string | null; alreadyPosted: boolean;
+    code: string; name: string; entryId: string; reference: string; amountMinor: string;
+    reversalEntryId: string | null; reversalReference: string | null; reversesOn: string | null;
+    alreadyPosted: boolean;
   }[];
   skipped: { code: string; reason: string }[];
 }
@@ -76,6 +77,14 @@ export default function RecurringJournalsPage() {
   const [adding, setAdding] = React.useState(false);
   const [editing, setEditing] = React.useState<string | null>(null);
   const today = React.useMemo(() => new Date().toISOString().slice(0, 10), []);
+  /**
+   * Of the run's total, the part that was already on the books when the run
+   * reached it. A replay posts nothing, so reporting the whole total as this
+   * morning's work would credit this press with what the one before it did.
+   */
+  const replayedMinor = (run?.posted ?? [])
+    .filter((p) => p.alreadyPosted)
+    .reduce((a, p) => a + BigInt(p.amountMinor), 0n);
 
   const act = async <T,>(label: string, body: Record<string, unknown>): Promise<T | null> => {
     setBusy(label); setErr(null); setMsg(null);
@@ -177,12 +186,37 @@ export default function RecurringJournalsPage() {
           <ul className="mt-1.5 space-y-0.5">
             {run.posted.map((p) => (
               <li key={p.code} className="sw-sub" data-testid="posted-row">
-                <span className="sw-code">{p.code}</span> — {p.reference}
+                <span className="sw-code">{p.code}</span> —{" "}
+                <Link href={`/accounting/journals?entry=${encodeURIComponent(p.entryId)}`} className="sw-link">
+                  {p.reference}
+                </Link>
                 {p.alreadyPosted && " (already on the books; found, not re-posted)"}
-                {p.reversalReference && ` · releases as ${p.reversalReference} on ${p.reversesOn}`}
+                {p.reversalReference && p.reversalEntryId && (
+                  <>
+                    {" · releases as "}
+                    <Link
+                      href={`/accounting/journals?entry=${encodeURIComponent(p.reversalEntryId)}`}
+                      className="sw-link"
+                    >
+                      {p.reversalReference}
+                    </Link>
+                    {` on ${p.reversesOn}`}
+                  </>
+                )}
               </li>
             ))}
           </ul>
+          <p className="sw-sub mt-1.5" data-testid="run-total">
+            <Figure minor={run.totalMinor} colour={false} /> in all. A release is the mirror of the accrual it
+            follows, so it is not added again here.
+            {replayedMinor !== 0n && (
+              <>
+                {" "}Of that, <Figure minor={replayedMinor} colour={false} /> was already on the books when the run
+                reached it and was found rather than posted again, so what this run moved is{" "}
+                <Figure minor={BigInt(run.totalMinor) - replayedMinor} colour={false} />.
+              </>
+            )}
+          </p>
         </Panel>
       )}
 

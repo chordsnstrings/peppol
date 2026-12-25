@@ -30,7 +30,6 @@ interface RunDetail {
   approvedBy: string | null; approvedAt: string | null; releasedAt: string | null; entryId: string | null;
   items: RunItem[]; includedCount: number; excludedCount: number;
   totalMinor: string; excludedMinor: string; entries: RunEntry[];
-  notDue?: { billId: string; billNumber: string; supplierName: string; amountMinor: string; dueDate: string }[];
 }
 interface RunRow {
   id: string; reference: string; runDate: string; status: RunDetail["status"];
@@ -450,7 +449,12 @@ export default function PaymentRunsPage() {
                   {open.entries.map((e) => (
                     <tr key={e.id}>
                       <td className="sw-code">
-                        <Link href={`/accounting/journals/${encodeURIComponent(e.id)}`} className="sw-link">
+                        {/* `?entry=` and not `/journals/<id>`: there is no dynamic
+                          * segment under /accounting/journals, so the path form this
+                          * carried went to a 404 and the journal behind a released
+                          * payment run could not be opened at all. The register reads
+                          * the query parameter, opens that entry and scrolls to it. */}
+                        <Link href={`/accounting/journals?entry=${encodeURIComponent(e.id)}`} className="sw-link">
                           {e.reference}
                         </Link>
                       </td>

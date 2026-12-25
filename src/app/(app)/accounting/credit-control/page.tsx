@@ -28,7 +28,6 @@ interface OpenItem {
   date: string;
   dueDate: string;
   outstandingMinor: string;
-  daysOld: number;
   daysOverdue: number;
 }
 
@@ -37,7 +36,6 @@ interface RegisterRow {
   name: string;
   email: string | null;
   currency: string;
-  paymentTerms: number;
   status: string;
   limit: LimitInForce;
   exposure: {
@@ -47,7 +45,6 @@ interface RegisterRow {
     pastDueMinor: string;
     oldestPastDueDays: number | null;
     itemCount: number;
-    orderCount: number;
     excludedForeignOrders: { number: string; currency: string; remainingGrossMinor: string }[];
   };
   headroomMinor: string | null;
@@ -67,7 +64,7 @@ interface Register {
   pastDueDays: number | null;
   customers: RegisterRow[];
   summary: {
-    count: number; onHold: number; overLimit: number; unassessed: number;
+    onHold: number; overLimit: number; unassessed: number;
     exposureMinor: string; committedMinor: string; pastDueMinor: string; limitMinor: string;
   };
   note: string;
@@ -225,6 +222,15 @@ export default function CreditControlPage() {
               <dd className="sw-num mt-1 text-lg" data-testid="summary-pastdue">
                 <Figure minor={register.data.summary.pastDueMinor} currency={register.data.currency} colour={false} />
               </dd>
+              {/* The amount does not say what being late costs the next order. The
+                  threshold is the entity's setting rather than a constant, so it is
+                  read from the answer the register came back with. */}
+              <p className="sw-sub mt-0.5">
+                {register.data.pastDueDays === null
+                  ? "Age alone stops nothing here: this entity has turned that test off, so only the limit decides."
+                  : `Past due by more than ${register.data.pastDueDays} days and the next sale needs a person, ` +
+                    "whatever headroom is left."}
+              </p>
             </div>
             <div>
               <dt className="sw-label">Limits in force</dt>
@@ -474,8 +480,14 @@ function Standing({ row, asOf, entityId, busy, onSetLimit, onHold, onRelease }: 
               {row.limit.effectiveFrom ? ` from ${row.limit.effectiveFrom}. ` : ` — ${row.limit.source}. `}
               {row.limit.basis}
               {!row.limit.recordAgrees && (
-                <> The customer record carries a different figure, which means it was edited outside credit control.
-                  The assessments are the ones with dates, so they are what this screen reads.</>
+                <>
+                  {" "}The customer record carries{" "}
+                  {row.limit.recordMinor === null
+                    ? "no limit at all"
+                    : <Figure minor={row.limit.recordMinor} currency={row.currency} zero="zero" colour={false} />}
+                  {", which means it was edited outside credit control. The assessments are the ones with dates, " +
+                    "so they are what this screen reads."}
+                </>
               )}
             </p>
           ) : (
@@ -701,7 +713,16 @@ function StatementPanel({ entityId, code, asOf }: { entityId: string; code: stri
                   <tbody data-testid="statement-items">
                     {[...data.items, ...data.unallocated].map((i) => (
                       <tr key={i.documentId}>
-                        <td className="sw-code">{i.number}</td>
+                        <td className="sw-code">
+                          {i.number}
+                          {/* The posting that raised the item, where the document carries a
+                              number of its own and the two therefore differ. A query about one
+                              line of a statement is settled in the journal behind it, and the
+                              register is not indexed by the invoice number. */}
+                          {i.reference && i.reference !== i.number && (
+                            <span className="block sw-sub">{i.reference}</span>
+                          )}
+                        </td>
                         <td className="max-w-0 truncate">{i.description}</td>
                         <td>{i.date}</td>
                         <td>{i.dueDate}</td>

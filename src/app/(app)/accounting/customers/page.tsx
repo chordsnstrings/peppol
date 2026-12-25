@@ -25,6 +25,10 @@ import { parseAmount } from "@/lib/ledger/format";
 interface Row {
   code: string;
   name: string;
+  /* nameAr, kind, trn, email and phone are no columns of their own: the row is
+   * handed whole to PartyEditForm, and `EditableParty` needs every field the
+   * edit form can change. Narrowing this shape would type the row for less than
+   * the screen passes on. */
   nameAr: string | null;
   kind: string;
   trn: string | null;
@@ -42,8 +46,6 @@ interface Row {
   overLimit: boolean;
   overdue: boolean;
   onHold: boolean;
-  holdReason: string | null;
-  openItems: number;
   summary: string;
 }
 

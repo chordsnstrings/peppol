@@ -12,7 +12,6 @@ import { fmtMinor, parseAmount } from "@/lib/ledger/format";
 interface OrderRow {
   id: string; number: string; supplierName: string;
   orderedOn: string; expectedOn: string | null; currency: string; status: string;
-  lineCount: number; receiptCount: number;
   orderedMinor: string; receivedMinor: string; invoicedMinor: string;
 }
 interface GrniLine {
@@ -53,12 +52,12 @@ interface MatchLineResult {
   orderLineId: string; lineNo: number; description: string;
   orderedMilli: string; receivedMilli: string; previouslyInvoicedMilli: string; invoicedMilli: string;
   availableMilli: string; orderUnitPriceMinor: string; invoiceUnitPriceMinor: string;
-  orderValueMinor: string; invoiceValueMinor: string; grniValueMinor: string;
-  quantityVarianceMilli: string; priceVarianceMinor: string; varianceMinor: string;
+  invoiceValueMinor: string; grniValueMinor: string;
+  priceVarianceMinor: string; varianceMinor: string;
   findings: Finding[]; matched: boolean; withinTolerance: boolean; reason: string;
 }
 interface MatchResult {
-  orderNumber: string; supplierName: string; lines: MatchLineResult[];
+  supplierName: string; lines: MatchLineResult[];
   invoiceTotalMinor: string; vatMinor: string; invoiceNetMinor: string; expectedNetMinor: string;
   grniValueMinor: string; varianceMinor: string; headerVarianceMinor: string;
   findings: Finding[]; matched: boolean; withinTolerance: boolean; summary: string;
@@ -344,7 +343,7 @@ export default function ProcurementPage() {
                       <td>{r.receivedOn}</td>
                       <td>
                         {r.entryId
-                          ? <Link href={`/accounting/journals/${encodeURIComponent(r.entryId)}`} className="sw-link">journal entry</Link>
+                          ? <Link href={`/accounting/journals?entry=${encodeURIComponent(r.entryId)}`} className="sw-link">journal entry</Link>
                           : <span className="sw-zero">–</span>}
                       </td>
                       <td className="sw-num"><Figure minor={r.valueMinor} colour={false} /></td>
@@ -906,6 +905,12 @@ function MatchReport({ result }: { result: MatchResult }) {
               <th style={{ minWidth: "10rem" }}>Description</th>
               <th className="sw-num" style={{ width: "5.5rem" }}>Ordered</th>
               <th className="sw-num" style={{ width: "5.5rem" }}>Received</th>
+              {/* The match measures the quantity against what has arrived and
+                  has not yet been billed, not against everything that has
+                  arrived. Without that figure a line received in full and
+                  already invoiced in full shows three agreeing numbers while
+                  the sentence beside them says it is billed twice. */}
+              <th className="sw-num" style={{ width: "6rem" }}>Not yet billed</th>
               <th className="sw-num" style={{ width: "5.5rem" }}>Invoiced</th>
               <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Order price</th>
               <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Invoice price</th>
@@ -920,6 +925,7 @@ function MatchReport({ result }: { result: MatchResult }) {
                 <td className="max-w-0 truncate">{l.description}</td>
                 <td className="sw-num">{fromMilli(l.orderedMilli)}</td>
                 <td className="sw-num">{fromMilli(l.receivedMilli)}</td>
+                <td className="sw-num">{fromMilli(l.availableMilli)}</td>
                 <td className="sw-num">{fromMilli(l.invoicedMilli)}</td>
                 <td className="sw-num"><Figure minor={l.orderUnitPriceMinor} colour={false} /></td>
                 <td className="sw-num"><Figure minor={l.invoiceUnitPriceMinor} colour={false} /></td>
@@ -930,7 +936,7 @@ function MatchReport({ result }: { result: MatchResult }) {
           </tbody>
           <tfoot>
             <tr>
-              <th scope="row" colSpan={7} style={{ textAlign: "end" }}>
+              <th scope="row" colSpan={8} style={{ textAlign: "end" }}>
                 Invoice, less its VAT, against what the deliveries accrued in 1250
               </th>
               <td className="sw-num" data-testid="match-variance"><Figure minor={result.varianceMinor} zero="zero" /></td>

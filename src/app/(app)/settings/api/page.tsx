@@ -101,8 +101,14 @@ export default function ApiSettingsPage() {
                 <p className="font-medium">{k.name}</p>
                 <p className="font-mono text-xs text-muted-foreground">{k.prefix}••••••••</p>
               </div>
-              <span className="hidden text-xs text-muted-foreground sm:block">
-                Created {timeAgo(k.createdAt)}
+              {/* Last use before created, because the question asked of this
+                  row is whether anything still depends on the key — revoking
+                  one that is live breaks whatever is holding it. A key the
+                  server has never recorded a call against says so plainly
+                  rather than showing a date it does not have. */}
+              <span className="hidden text-end text-xs text-muted-foreground sm:block">
+                {k.lastUsedAt ? `Last used ${timeAgo(k.lastUsedAt)}` : "Not used yet"}
+                <span className="block">Created {timeAgo(k.createdAt)}</span>
               </span>
               <Button variant="ghost" size="icon-sm" onClick={() => setDeleting(k)} aria-label="Revoke">
                 <Trash2 className="size-4" />

@@ -50,7 +50,6 @@ interface DealtWith {
 interface Notice {
   key: string;
   source: string;
-  topic: string;
   scope: string | null;
   severity: NoticeSeverity;
   title: string;
@@ -93,7 +92,6 @@ interface DigestSnooze {
   title: string;
   severity: NoticeSeverity;
   until: string;
-  daysToReturn: number;
   by: string | null;
 }
 

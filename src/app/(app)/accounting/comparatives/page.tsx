@@ -556,7 +556,19 @@ function TrendPanel({ trend }: { trend: Trend }) {
                     <Figure minor={m.revenueMinor} currency={trend.currency} colour={false} />
                   </td>
                   <td className="sw-num">
-                    <Rate bps={m.revenueMovementBps} reason={m.revenueMovementReason} />
+                    {m.revenueMovementBps === null && m.revenueMovementMinor !== null ? (
+                      // No percentage can be taken against a nil or a negative
+                      // base, and the reason given for that says the movement
+                      // in money is exact. So the money is what this cell
+                      // prints — a dash here would withhold the one figure the
+                      // explanation has just called reliable.
+                      <span title={m.revenueMovementReason ? REASON[m.revenueMovementReason] : undefined}>
+                        <Figure minor={m.revenueMovementMinor} currency={trend.currency} />{" "}
+                        <span className="sw-sub">in money</span>
+                      </span>
+                    ) : (
+                      <Rate bps={m.revenueMovementBps} reason={m.revenueMovementReason} />
+                    )}
                   </td>
                   <td>
                     <div aria-hidden="true" style={{ height: "0.5rem", background: "var(--sw-surface-2)" }}>

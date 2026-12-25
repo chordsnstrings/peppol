@@ -44,12 +44,10 @@ interface ParsedStatement {
   warnings: string[];
 }
 interface CsvMapping {
-  delimiter: string;
   delimiterName: string;
   headerRow: number;
   header: string[];
   columns: Record<string, number | undefined>;
-  ambiguous: { role: string; candidates: { index: number; header: string }[] }[];
   missing: string[];
 }
 interface ParseReply {
@@ -296,9 +294,9 @@ export default function BankImportPage() {
         <Panel className="mb-4 p-4">
           <div className="sw-label">Which column is which</div>
           <p className="sw-sub mt-1 max-w-[72ch]">
-            The header row on line {mapping.headerRow + 1} was read as {mapping.delimiterName}-separated, and
-            more than one column fitted. Say which is which — a column read as the wrong one is a statement
-            that is wrong everywhere, and quietly.
+            The header row on line {mapping.headerRow + 1} was read as {mapping.delimiterName}-separated; the
+            refusal above says what could not be settled in it. Say which column is which — a column read as the
+            wrong one is a statement that is wrong everywhere, and quietly.
           </p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {ROLES.map((role) => (

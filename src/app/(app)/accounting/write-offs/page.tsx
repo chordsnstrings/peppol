@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { api, ApiError, useEntityId, useLedgerQuery } from "@/components/ledger/use-ledger";
 import { Figure, PageHead, Panel, ErrorNote, Loading, Empty } from "@/components/ledger/primitives";
 import { parseAmount, toInput } from "@/lib/ledger/format";
@@ -18,7 +19,6 @@ import { parseAmount, toInput } from "@/lib/ledger/format";
 interface Candidate {
   documentId: string;
   reference: string;
-  memo: string;
   partyKey: string;
   partyName: string;
   invoicedOn: string;
@@ -251,7 +251,26 @@ export default function WriteOffsPage() {
                       <tr key={w.id}>
                         <td>{w.partyName}</td>
                         <td className="sw-code">{w.documentRef}</td>
-                        <td>{w.writtenOffOn}</td>
+                        {/* The write-off is posted on the date it is written
+                            off, so that date is the handle for its entry rather
+                            than a column of its own. It opens the charge
+                            itself; the reclaim and the reversal post further
+                            entries the register does not carry here. The id is
+                            nullable because the register can hold a row the
+                            module did not post, so the date stands plain when
+                            there is nothing to open. */}
+                        <td>
+                          {w.entryId ? (
+                            <Link
+                              href={`/accounting/journals?entry=${encodeURIComponent(w.entryId)}`}
+                              className="sw-link"
+                            >
+                              {w.writtenOffOn}
+                            </Link>
+                          ) : (
+                            w.writtenOffOn
+                          )}
+                        </td>
                         <td className="sw-num"><Figure minor={w.amountMinor} colour={false} /></td>
                         <td className="sw-num"><Figure minor={w.vatMinor} colour={false} /></td>
                         <td className="sw-sub">

@@ -25,7 +25,7 @@ interface Balance {
   leaveDaysPerYear: number; asOf: string; serviceDays: number;
   earnedTenth: number; takenTenth: number; encashedTenth: number;
   unpaidTenth: number; otherTenth: number; balanceTenth: number;
-  basicMinor: string; housingMinor: string; leavePayBaseMinor: string;
+  housingMinor: string; leavePayBaseMinor: string;
   dailyRateMinor: string; valueMinor: string;
   provisionMinor: string; provisionTenth: number;
 }

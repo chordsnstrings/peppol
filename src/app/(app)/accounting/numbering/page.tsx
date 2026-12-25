@@ -8,7 +8,7 @@ import { PageHead, Panel, ErrorNote, Loading, Empty } from "@/components/ledger/
 interface Integrity {
   verdict: "clean" | "gap" | "reuse" | "unchecked" | "empty";
   issued: number; live: number; retired: number;
-  firstReference: string | null; lastReference: string | null;
+  lastReference: string | null;
   runs: { prefix: string; from: string; to: string; count: number; firstIssued: string }[];
   gaps: string[]; gapCount: number; duplicates: string[]; unreadable: string[];
   note: string;

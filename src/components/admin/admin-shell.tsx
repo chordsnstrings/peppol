@@ -71,7 +71,14 @@ export function AdminShell({ admin, children }: { admin: AdminIdentity; children
 
           <div className="border-t border-sidebar-border p-3">
             <div className="rounded-lg bg-sidebar-accent/50 px-3 py-2.5">
-              <p className="truncate text-xs font-medium">{admin.email}</p>
+              {/* The name above the address, because the strip at the top of
+                  every page says each action is audited, and it is audited
+                  against a person rather than a mailbox. A record with no name
+                  on it falls back to the address instead of an empty line. */}
+              <p className="truncate text-xs font-medium">{admin.name.trim() || admin.email}</p>
+              {admin.name.trim() !== "" && (
+                <p className="truncate text-[10px] text-sidebar-muted">{admin.email}</p>
+              )}
               <p className="mt-0.5 font-mono text-[10px] uppercase tracking-wider text-sidebar-muted">
                 {ROLE_LABEL[admin.role]}
                 {admin.viaAllowlist ? " · root" : ""}

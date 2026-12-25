@@ -7,7 +7,7 @@ import { PageHead, Panel, ErrorNote, Loading, Empty } from "@/components/ledger/
 
 interface Account {
   id: string; code: string; name: string; nameAr: string | null; type: string;
-  subtype: string | null; parentId: string | null; isPostable: boolean;
+  parentId: string | null; isPostable: boolean;
   isControl: boolean; currency: string | null; status: string;
 }
 

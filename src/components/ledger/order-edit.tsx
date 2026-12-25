@@ -129,7 +129,6 @@ export interface EditableLine {
 export interface EditableOrder {
   id: string;
   number: string;
-  kind: "QUOTE" | "ORDER";
   status: string;
   currency: string;
   customerName: string;

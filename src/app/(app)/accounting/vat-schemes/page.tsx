@@ -57,8 +57,6 @@ interface Register {
   totals: {
     inputTaxMinor: string;
     adjustedMinor: string;
-    recoveredMinor: string;
-    repaidMinor: string;
     outstandingCount: number;
   };
   reconciliation: { registerMinor: string; ledgerMinor: string; agrees: boolean; unpostedCount: number };
@@ -724,8 +722,15 @@ function RegisterPanel({ register, currency, busy, onDispose }: {
                                   : <Figure minor={r.adjustmentMinor} currency={currency} zero="zero" />}
                               </td>
                               <td>
-                                {r.reference
-                                  ? <Link href="/accounting/journals" className="sw-link">{r.reference}</Link>
+                                {r.reference && r.entryId
+                                  ? (
+                                      <Link
+                                        href={`/accounting/journals?entry=${encodeURIComponent(r.entryId)}`}
+                                        className="sw-link"
+                                      >
+                                        {r.reference}
+                                      </Link>
+                                    )
                                   : <span className="sw-zero">–</span>}
                               </td>
                             </tr>

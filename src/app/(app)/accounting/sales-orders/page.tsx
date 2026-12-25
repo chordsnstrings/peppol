@@ -14,7 +14,6 @@ interface OrderRow {
   id: string; number: string; kind: "QUOTE" | "ORDER";
   customerCode: string | null; customerName: string;
   issuedOn: string; validUntil: string | null; currency: string; status: string;
-  lineCount: number;
   netMinor: string; vatMinor: string; grossMinor: string; remainingNetMinor: string;
   lapsed: boolean;
 }

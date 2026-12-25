@@ -26,8 +26,12 @@ interface MatrixRow {
   label: string;
   grossMinor: string;
   exposureMinor: string;
+  /* The rate in whole basis points, and only that. The read also carries it
+   * pre-formatted as "2.50%", and the rate on this screen is an editable field
+   * that has to parse back through `toBasisPoints` — so it is rendered from the
+   * integer by `toPercentInput` rather than from a string the server wrote. Two
+   * spellings of one rate, one of them unenterable, is a field that drifts. */
   rateBps: number;
-  ratePercent: string;
   lossMinor: string;
 }
 
@@ -56,11 +60,19 @@ interface View {
   history: Measurement[];
 }
 
+/**
+ * What posting answers with — the sentence, and nothing beside it.
+ *
+ * `postAllowance` composes that sentence from what it actually did: raised,
+ * released, nothing to post, or found this date already measured and posted as
+ * AL-7 with the advice to reverse that entry first. The flags and references it
+ * sends alongside are the parts that sentence was already built from, and a
+ * screen that reassembled its own wording from them would be writing a second
+ * account of one event — one that can say "posted" for a date the server has
+ * just told it was posted by somebody else. The positions the sentence quotes
+ * are re-read by `reload()` the moment it arrives.
+ */
 interface PostResult {
-  asOf: string;
-  posted: boolean;
-  alreadyPosted: boolean;
-  reference: string | null;
   note: string;
 }
 
@@ -198,7 +210,10 @@ export default function AllowancePage() {
                   <Figure minor={data.carriedMinor} currency={data.currency} colour={false} />
                 </dd>
                 <p className="sw-sub mt-0.5">
-                  On account 1150 at {data.asOf}. A debt{" "}
+                  On account 1150 at {data.asOf}, so receivables are stated net at{" "}
+                  <Figure minor={data.netReceivablesMinor} currency={data.currency} zero="zero" colour={false} />.
+                  It is the carrying amount the balance sheet reports — net of what 1150 carries, not of the target
+                  above. A debt{" "}
                   <Link href="/accounting/write-offs" className="sw-link">written off</Link> against it takes no
                   further expense.
                 </p>

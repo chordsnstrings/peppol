@@ -507,8 +507,12 @@ function FundPanel({ detail, busy, onSpend }: {
                 </td>
                 <td className="sw-num"><Figure minor={m.cashAfterMinor} currency={f.currency} zero="zero" colour={false} /></td>
                 <td>
-                  {m.entryReference ? (
-                    <Link href="/accounting/journals" className="sw-link sw-code" style={{ fontSize: "0.75rem" }}>
+                  {m.entryId && m.entryReference ? (
+                    <Link
+                      href={`/accounting/journals?entry=${encodeURIComponent(m.entryId)}`}
+                      className="sw-link sw-code"
+                      style={{ fontSize: "0.75rem" }}
+                    >
                       {m.entryReference}
                     </Link>
                   ) : (

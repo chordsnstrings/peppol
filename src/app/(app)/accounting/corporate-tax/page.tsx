@@ -26,7 +26,6 @@ interface Computation {
   taxableIncomeBeforeReliefMinor: string;
   taxableIncomeMinor: string;
   smallBusinessRelief: {
-    elected: boolean;
     applied: boolean;
     eligible: boolean;
     revenueMinor: string;
@@ -219,6 +218,67 @@ export default function CorporateTaxPage() {
                       </td>
                     </tr>
                   ))}
+                  {/* The two subtotals the return itself asks for. Every row
+                      above carries one signed figure, so without these sums the
+                      taxable income is a number a reader has to re-add the whole
+                      table to check — and a computation nobody can check is a
+                      computation nobody can sign. */}
+                  <tr>
+                    <th scope="row" colSpan={3} style={{ borderTop: "1px solid var(--sw-line-strong)" }}>
+                      Add-backs
+                    </th>
+                    <td
+                      className="sw-num"
+                      style={{ borderTop: "1px solid var(--sw-line-strong)" }}
+                      data-testid="ct-total-add-backs"
+                    >
+                      <Figure minor={data.totalAddBacksMinor} currency={data.currency} zero="zero" />
+                    </td>
+                  </tr>
+                  <tr>
+                    <th scope="row" colSpan={3}>Deductions</th>
+                    <td className="sw-num" data-testid="ct-total-deductions">
+                      {/* Returned as a positive magnitude and then subtracted,
+                          so it is drawn negated: a column of signed rows has to
+                          add up the way the eye reads down it. */}
+                      <Figure
+                        minor={(-BigInt(data.totalDeductionsMinor)).toString()}
+                        currency={data.currency}
+                        zero="zero"
+                      />
+                    </td>
+                  </tr>
+                  {/* Only where the election took effect. Where it did not, the
+                      income before relief and the taxable income are the same
+                      figure, and printing one number twice is how a reader
+                      starts hunting for a difference between them. */}
+                  {data.smallBusinessRelief.applied && (
+                    <>
+                      <tr>
+                        <th scope="row" colSpan={3}>Taxable income before relief</th>
+                        <td className="sw-num" data-testid="ct-taxable-before-relief">
+                          <Figure minor={data.taxableIncomeBeforeReliefMinor} currency={data.currency} zero="zero" />
+                        </td>
+                      </tr>
+                      <tr data-testid="ct-sbr-line">
+                        <td>Small Business Relief</td>
+                        <td><span className="sw-chip sw-chip-warn">you elected</span></td>
+                        <td className="sw-sub">
+                          Ministerial Decision 73/2023 — the election made above treats the taxable income of the
+                          period as nil. It is a claim in the return, not a figure these books produced.
+                        </td>
+                        <td className="sw-num">
+                          <Figure
+                            minor={(
+                              BigInt(data.taxableIncomeMinor) - BigInt(data.taxableIncomeBeforeReliefMinor)
+                            ).toString()}
+                            currency={data.currency}
+                            zero="zero"
+                          />
+                        </td>
+                      </tr>
+                    </>
+                  )}
                   <tr>
                     <th scope="row" colSpan={3} style={{ fontWeight: 600 }}>Taxable income</th>
                     <td className="sw-num" data-testid="ct-taxable-income">

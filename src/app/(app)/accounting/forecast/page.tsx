@@ -102,13 +102,13 @@ export default function ForecastPage() {
               <div>
                 <div className="sw-label">Cash today</div>
                 <div className="sw-num mt-1 text-2xl" data-testid="cash-now">
-                  <Figure minor={data.position.totalMinor} colour={false} />
+                  <Figure minor={data.position.totalMinor} currency={f.currency} colour={false} />
                 </div>
                 <ul className="mt-2 space-y-0.5">
                   {data.position.accounts.map((a) => (
                     <li key={a.code} className="sw-sub">
                       <span className="sw-code">{a.code}</span> {a.name} —{" "}
-                      <span className="sw-num"><Figure minor={a.balanceMinor} colour={false} /></span>
+                      <span className="sw-num"><Figure minor={a.balanceMinor} currency={f.currency} colour={false} /></span>
                     </li>
                   ))}
                 </ul>
@@ -116,12 +116,12 @@ export default function ForecastPage() {
               <div>
                 <div className="sw-label">Projected at {f.to}</div>
                 <div className="sw-num mt-1 text-2xl" data-testid="cash-projected">
-                  <Figure minor={f.closingMinor} />
+                  <Figure minor={f.closingMinor} currency={f.currency} />
                 </div>
                 {f.shortfallOn ? (
                   <p className="sw-sub mt-2 max-w-[34ch]" style={{ color: "var(--sw-neg)" }} data-testid="shortfall">
                     On this projection the cash runs out in the week to {f.shortfallOn}, short by{" "}
-                    <span className="sw-num"><Figure minor={(f.shortfallMinor ?? "0").replace("-", "")} colour={false} /></span>.
+                    <span className="sw-num"><Figure minor={(f.shortfallMinor ?? "0").replace("-", "")} currency={f.currency} colour={false} /></span>.
                   </p>
                 ) : (
                   <p className="sw-sub mt-2 max-w-[34ch]">The projection stays above nothing throughout.</p>
@@ -184,10 +184,10 @@ export default function ForecastPage() {
                           <th scope="row" style={{ textAlign: "start", fontWeight: 400 }}>
                             {b.to} <span className="sw-sub">from {b.from}</span>
                           </th>
-                          <td className="sw-num"><Figure minor={b.inMinor} colour={false} zero="dash" /></td>
-                          <td className="sw-num"><Figure minor={(b.outMinor || "0").replace("-", "")} colour={false} zero="dash" /></td>
-                          <td className="sw-num"><Figure minor={b.netMinor} zero="dash" /></td>
-                          <td className="sw-num"><Figure minor={b.closingMinor} /></td>
+                          <td className="sw-num"><Figure minor={b.inMinor} currency={f.currency} colour={false} zero="dash" /></td>
+                          <td className="sw-num"><Figure minor={(b.outMinor || "0").replace("-", "")} currency={f.currency} colour={false} zero="dash" /></td>
+                          <td className="sw-num"><Figure minor={b.netMinor} currency={f.currency} zero="dash" /></td>
+                          <td className="sw-num"><Figure minor={b.closingMinor} currency={f.currency} /></td>
                           <td>
                             {b.lines.length > 0 && (
                               <button type="button" className="sw-link-btn"
@@ -228,7 +228,7 @@ export default function ForecastPage() {
                                       <td>
                                         <span className="sw-chip" title={FIRMNESS[l.firmness]}>{l.firmness}</span>
                                       </td>
-                                      <td className="sw-num"><Figure minor={l.amountMinor} /></td>
+                                      <td className="sw-num"><Figure minor={l.amountMinor} currency={f.currency} /></td>
                                     </tr>
                                   ))}
                                 </tbody>
@@ -243,7 +243,7 @@ export default function ForecastPage() {
                     <tr>
                       <th scope="row" style={{ textAlign: "start" }}>Opening cash</th>
                       <td colSpan={3} />
-                      <td className="sw-num"><Figure minor={f.openingMinor} /></td>
+                      <td className="sw-num"><Figure minor={f.openingMinor} currency={f.currency} /></td>
                       <td />
                     </tr>
                   </tfoot>

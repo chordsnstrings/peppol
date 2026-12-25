@@ -80,7 +80,6 @@ interface RegisterProvision {
   recognisedOn: string; expectedOn: string | null;
   estimateMinor: string; discountMinor: string; carryingMinor: string;
   discountRateBps: number; monthlyRateBps: number;
-  accountCode: string; expenseAccount: string;
   status: string; note: string | null; recognised: boolean; basis: string;
   movements: Movement[];
 }
@@ -779,13 +778,29 @@ function MovementPanel({ provision }: { provision: RegisterProvision | undefined
               <th>Note</th>
             </tr>
           </thead>
+          {/* The date a movement was made is the date of the entry that made
+              it, so it is the handle for that entry rather than a column of its
+              own. Without the link the IAS 37.84 reconciliation says a charge
+              was taken and gives no way to see what it was posted against,
+              which is the question an auditor asks second. A movement with no
+              entry is the case the panel above calls out — recorded without its
+              journal — so the date stands plain rather than pretending to open
+              something. */}
           <tbody data-testid="movement-rows">
             {provision.movements.map((m) => {
               running += BigInt(m.amountMinor);
               return (
                 <tr key={m.seq}>
                   <td className="sw-sub">{m.seq}</td>
-                  <td>{m.movedOn}</td>
+                  <td>
+                    {m.entryId ? (
+                      <Link href={`/accounting/journals?entry=${encodeURIComponent(m.entryId)}`} className="sw-link">
+                        {m.movedOn}
+                      </Link>
+                    ) : (
+                      m.movedOn
+                    )}
+                  </td>
                   <td>{MOVEMENT_LABEL[m.kind]}</td>
                   <td className="sw-num"><Figure minor={m.amountMinor} /></td>
                   <td className="sw-num"><Figure minor={running.toString()} zero="zero" colour={false} /></td>

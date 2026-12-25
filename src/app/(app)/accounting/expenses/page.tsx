@@ -16,7 +16,7 @@ interface Totals {
 interface ClaimRow {
   id: string; reference: string; employeeCode: string; employeeName: string;
   claimedOn: string; currency: string; status: string; lineCount: number;
-  approvedBy: string | null; rejectedReason: string | null;
+  rejectedReason: string | null;
   entryId: string | null; paidEntryId: string | null; totals: Totals;
 }
 interface ClaimListResponse {

@@ -21,12 +21,19 @@ interface Test {
   revenueShareBps: string | null; revenuePasses: boolean;
   resultShareBps: string | null; resultPasses: boolean;
   assetsShareBps: string | null; assetsPasses: boolean;
-  quantitativeThresholdMet: boolean; promotedForCoverage: boolean; reportable: boolean; basis: string;
+  promotedForCoverage: boolean; reportable: boolean; basis: string;
 }
+/**
+ * A segment as the IFRS 8.13 threshold table reads it: the three figures the
+ * standard tests and the test itself. The row on the wire also carries cost of
+ * sales, gross profit, operating expenses and liabilities; those are drawn by
+ * the matrix and the balance sheet from `measures` and from the balance-sheet
+ * payload, so declaring them here would only promise a reader of this type that
+ * the table shows them.
+ */
 interface SegmentRow {
   key: string; label: string; isUnallocated: boolean;
-  revenueMinor: string; costOfSalesMinor: string; grossProfitMinor: string;
-  expensesMinor: string; resultMinor: string; assetsMinor: string; liabilitiesMinor: string;
+  revenueMinor: string; resultMinor: string; assetsMinor: string;
   test: Test;
 }
 interface MeasureRow {
@@ -42,7 +49,7 @@ interface Thresholds {
 interface Report {
   from: string; to: string; currency: string; dimensionCode: string; dimensionName: string;
   columns: Column[]; measures: MeasureRow[]; segments: SegmentRow[]; thresholds: Thresholds;
-  reconciles: boolean; differenceMinor: string;
+  reconciles: boolean;
   reconciliation: {
     controlRevenueMinor: string; controlCostOfSalesMinor: string;
     controlExpensesMinor: string; controlNetProfitMinor: string;
@@ -62,19 +69,21 @@ interface BalanceSection {
 interface SegBalanceSheet {
   asOf: string; currency: string; dimensionCode: string; dimensionName: string;
   columns: Column[]; assets: BalanceSection; liabilities: BalanceSection;
-  reconciles: boolean; differenceMinor: string;
+  reconciles: boolean;
   unallocatedAssetShareBps: string | null; warnings: string[];
 }
 interface TrendPeriod {
   label: string; from: string; to: string;
   revenueMinor: Record<string, string>; resultMinor: Record<string, string>;
-  reconciles: boolean; differenceMinor: string;
+  reconciles: boolean;
 }
 interface TrendSeries {
   key: string; label: string; isUnallocated: boolean;
-  firstRevenueMinor: string; lastRevenueMinor: string; revenueChangeMinor: string;
-  revenueChangeBps: string | null;
-  firstResultMinor: string; lastResultMinor: string; resultChangeMinor: string;
+  /* The first and last period's own figures are the first and last columns of
+   * the table this series annotates, so only the movement between them is
+   * declared here. */
+  revenueChangeMinor: string; revenueChangeBps: string | null;
+  resultChangeMinor: string;
   shrinking: boolean;
 }
 interface Trend {
@@ -170,12 +179,11 @@ export default function SegmentsPage() {
         <div className="grid gap-4">
           {!report.reconciles && (
             <ErrorNote>
-              These segment columns add up to{" "}
-              <Figure minor={report.measures.find((m) => m.key === "result")!.totalMinor} currency={report.currency} zero="zero" />{" "}
-              but the <Link href="/accounting/statements" className="sw-link">profit and loss</Link> for the same
-              period is{" "}
-              <Figure minor={report.reconciliation.controlNetProfitMinor} currency={report.currency} zero="zero" />.
-              That is a defect in this report, not a rounding difference. Do not file a segment note from it, and
+              These segment columns do not add back to the{" "}
+              <Link href="/accounting/statements" className="sw-link">profit and loss</Link> for the same period.
+              The reconciliation below says which of revenue, cost of sales, operating expenses and result is out,
+              and by how much; the break is not always in the result. It is a defect in this report, not a rounding
+              difference. Do not file a segment note from it, and
               please report it rather than adjusting a column to fit.
             </ErrorNote>
           )}
@@ -268,30 +276,85 @@ function Matrix({ report }: { report: Report }) {
 /* ---------------------------------------------------------- reconciliation */
 
 /**
- * IFRS 8.28 in words, under the matrix it is about. Stated whether it passes or
- * fails: a reader has to be able to tell "checked and right" from "not checked",
- * and a check that only speaks up when it fails cannot do that.
+ * IFRS 8.28 in figures and then in words, under the matrix it is about. Stated
+ * whether it passes or fails: a reader has to be able to tell "checked and
+ * right" from "not checked", and a check that only speaks up when it fails
+ * cannot do that.
+ *
+ * The figures are drawn because the sentence could not carry them. The check
+ * the server runs covers four measures — revenue, cost of sales, operating
+ * expenses and the result — and the screen used to print the result difference
+ * alone, so a report out on revenue showed two identical figures and a
+ * difference of nil while calling itself defective. Under IFRS 8 the
+ * reconciliation is the disclosure, not a remark appended to it.
+ *
+ * Segments is these columns added up; Profit and loss is the entity's own
+ * statement, asked for separately — `profitAndLoss` answers from the
+ * period-anchored balance cache and these columns were summed from journal
+ * lines. Two paths over the same facts, which is why agreement means something.
  */
 function Reconciliation({ report }: { report: Report }) {
-  const result = report.measures.find((m) => m.key === "result")!;
+  const rc = report.reconciliation;
+  const line = (key: string, controlMinor: string, differenceMinor: string) => {
+    const m = report.measures.find((x) => x.key === key)!;
+    return { key, label: m.label, totalMinor: m.totalMinor, controlMinor, differenceMinor };
+  };
+  const lines = [
+    line("revenue", rc.controlRevenueMinor, rc.differencesMinor.revenue),
+    line("cost_of_sales", rc.controlCostOfSalesMinor, rc.differencesMinor.costOfSales),
+    line("expenses", rc.controlExpensesMinor, rc.differencesMinor.expenses),
+    line("result", rc.controlNetProfitMinor, rc.differencesMinor.result),
+  ];
+  const out = lines.filter((l) => BigInt(l.differenceMinor) !== 0n);
   return (
-    <Panel>
-      <p className="sw-sub px-3 py-2" role="status" aria-live="polite" data-testid="reconciliation">
-        {report.reconciles ? (
+    <Panel className="overflow-hidden">
+      <Head>Reconciliation to the entity&apos;s own statement — IFRS 8.28</Head>
+      <div className="sw-scroll">
+        <table className="sw-table" data-testid="reconciliation-table">
+          <caption className="sr-only">
+            Each measure as the segment columns add up, as the profit and loss for {report.from} to {report.to}{" "}
+            states it, and the difference between the two.
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col" style={{ minWidth: "13rem" }}>Measure</th>
+              <th scope="col" className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Segments</th>
+              <th scope="col" className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Profit and loss</th>
+              <th scope="col" className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Difference</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l) => (
+              <tr key={l.key}>
+                <th scope="row" style={{ fontWeight: 400 }}>{l.label}</th>
+                <td className="sw-num">
+                  <Figure minor={l.totalMinor} currency={report.currency} zero="zero" colour={false} />
+                </td>
+                <td className="sw-num">
+                  <Figure minor={l.controlMinor} currency={report.currency} zero="zero" colour={false} />
+                </td>
+                <td className="sw-num" data-testid={`difference-${l.key}`}>
+                  <Figure minor={l.differenceMinor} currency={report.currency} zero="zero" />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p className="sw-sub px-3 py-2" style={{ borderTop: "1px solid var(--sw-line)" }}
+        role="status" aria-live="polite" data-testid="reconciliation">
+        {out.length === 0 ? (
           <>
-            Every column, Not allocated included, adds back to{" "}
-            <Figure minor={result.totalMinor} currency={report.currency} zero="zero" /> — the same result as the{" "}
-            <Link href="/accounting/statements" className="sw-link">profit and loss</Link> for this period, which is
-            read from the balance cache rather than from these lines. Revenue, cost of sales and operating expenses
-            each reconcile the same way, as IFRS 8.28 requires.
+            Every column, Not allocated included, adds back to the{" "}
+            <Link href="/accounting/statements" className="sw-link">profit and loss</Link> for this period, on all
+            four measures, as IFRS 8.28 requires. Gross profit is not reconciled separately: it is revenue less cost
+            of sales, and both of those are.
           </>
         ) : (
           <span style={{ color: "var(--sw-neg)" }}>
-            The columns add to <Figure minor={result.totalMinor} currency={report.currency} zero="zero" /> against a
-            profit and loss of{" "}
-            <Figure minor={report.reconciliation.controlNetProfitMinor} currency={report.currency} zero="zero" />, a
-            difference of <Figure minor={report.differenceMinor} currency={report.currency} zero="zero" />. This
-            report is not fit to be read until that is explained.
+            {out.length === 1 ? "One measure does" : `${out.length} measures do`} not add back to the profit and loss
+            for this period: {out.map((l) => l.label.toLowerCase()).join(", ")}. This report is not fit to be read
+            until that is explained, and a column must not be adjusted to close it.
           </span>
         )}
       </p>
@@ -483,6 +546,12 @@ function TrendPanel({ trend, currency }: { trend: Trend; currency: string }) {
 /* ----------------------------------------------------------- balance sheet */
 
 function BalanceSheetPanel({ bs }: { bs: SegBalanceSheet }) {
+  /* Each side is reconciled against the balance sheet's own total for that
+   * side, and each is stated on its own. `reconciles` on this payload is the
+   * two differences added together, so a side out one way and the other out the
+   * other reports as reconciled — which is the one thing the sentence below has
+   * to be able to say out loud. */
+  const out = [bs.assets, bs.liabilities].filter((section) => BigInt(section.differenceMinor) !== 0n);
   return (
     <Panel className="overflow-hidden">
       <Head>Segment assets and liabilities at {bs.asOf}</Head>
@@ -510,9 +579,31 @@ function BalanceSheetPanel({ bs }: { bs: SegBalanceSheet }) {
       </div>
       <p className="sw-sub px-3 py-2" style={{ borderTop: "1px solid var(--sw-line)" }} role="status" aria-live="polite"
         data-testid="balance-reconciliation">
-        {bs.reconciles
-          ? `Assets and liabilities each add back across every column to the balance sheet at ${bs.asOf} (IFRS 8.28).`
-          : `Segment assets and liabilities are out by ${bs.differenceMinor} minor units against the balance sheet at ${bs.asOf}. That is a defect in this report.`}{" "}
+        {out.length === 0 ? (
+          <>
+            Assets add back across every column to the{" "}
+            <Figure minor={bs.assets.controlMinor} currency={bs.currency} zero="zero" colour={false} /> the balance
+            sheet states at {bs.asOf}, and liabilities to its{" "}
+            <Figure minor={bs.liabilities.controlMinor} currency={bs.currency} zero="zero" colour={false} /> — each
+            on its own, as IFRS 8.28(c) and (d) ask.
+          </>
+        ) : (
+          <>
+            {out.map((section, i) => (
+              <React.Fragment key={section.key}>
+                {i > 0 ? ", and segment " : "Segment "}
+                {section.label.toLowerCase()} are out by{" "}
+                <Figure minor={section.differenceMinor} currency={bs.currency} /> against the{" "}
+                <Figure minor={section.controlMinor} currency={bs.currency} zero="zero" colour={false} /> the balance
+                sheet states at {bs.asOf}
+              </React.Fragment>
+            ))}
+            . That is a defect in this report.{" "}
+            {bs.reconciles &&
+              `The two differences cancel in the sum this payload reconciles on, so nothing else on this screen ` +
+                `says so: neither side ties, and the report calls itself reconciled anyway.`}
+          </>
+        )}{" "}
         {bs.unallocatedAssetShareBps !== null && (
           <>{pct(bs.unallocatedAssetShareBps)} of assets carry no {bs.dimensionCode} value. </>
         )}

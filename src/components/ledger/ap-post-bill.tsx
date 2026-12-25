@@ -26,9 +26,24 @@ import type { Invoice } from "@/lib/domain/types";
  * two entries: the second call finds the first and says so.
  */
 
+/**
+ * What posting answers with — what the caller needs to write its sentence.
+ *
+ * The route also sends the entry's id and this deliberately does not take it. A
+ * posted bill's row carries its own journal link, drawn from the payables
+ * screen's read of the control account, and that read is also what knows
+ * whether the entry has since been reversed; posting here reloads it, so the
+ * link appears on the row a moment later. An id carried back from this one
+ * press would only invite a second link that knows less than the first.
+ */
 export interface PostBillResult {
-  entryId: string;
+  /** The journal reference, e.g. PI-42 — what a person quotes and looks up. */
   reference: string;
+  /**
+   * True when the entry was already there. Posting is idempotent on the bill's
+   * id, so a second press finds the first entry; the caller has to say which of
+   * the two happened rather than reporting both as "posted".
+   */
   alreadyPosted: boolean;
   /** Self-accounted VAT on this bill — it belongs on both boxes of the return. */
   reverseChargeMinor: string;

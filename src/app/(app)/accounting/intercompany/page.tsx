@@ -28,9 +28,8 @@ interface Evidence { kind: string; detail: string }
 interface PostingRef {
   entityId: string; side: Side; documentKey: string; reference: string; date: string; memo: string;
   accountCode: string; grossMinor: string; outstandingMinor: string;
-  tradeMinor: string; tradeCodes: string[]; capitalisedMinor: string;
-  counterpartyCode: string | null; counterpartyName: string | null;
-  counterpartyEntityId: string | null; attributionBasis: string | null;
+  tradeCodes: string[]; capitalisedMinor: string;
+  counterpartyName: string | null; attributionBasis: string | null;
 }
 interface Match {
   receivable: PostingRef; payable: PostingRef; confidence: Confidence;
@@ -559,6 +558,14 @@ export default function IntercompanyPage() {
                         <th style={{ width: "9rem" }}>Held by</th>
                         <th style={{ minWidth: "9rem" }}>Item</th>
                         <th className="sw-num" style={{ width: "5rem" }}>Units</th>
+                        {/* The price the count was typed at. It is the one
+                            figure in this table that came from the person
+                            rather than the ledger, and nothing read it back:
+                            the form clears on submit, a line cannot be edited,
+                            and "Carried at" is units times this — so a mistyped
+                            zero showed up only as a carrying amount, with no
+                            way to tell which of the two numbers was wrong. */}
+                        <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Transfer price</th>
                         <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Carried at</th>
                         <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Cost to group</th>
                         <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Unrealised</th>
@@ -572,6 +579,9 @@ export default function IntercompanyPage() {
                           <td className="sw-code">{row.holderEntityId}</td>
                           <td>{row.item}</td>
                           <td className="sw-num">{row.quantity}</td>
+                          <td className="sw-num">
+                            <Figure minor={row.unitTransferPriceMinor} currency={r.currency} />
+                          </td>
                           <td className="sw-num"><Figure minor={row.carryingAmountMinor} currency={r.currency} /></td>
                           <td className="sw-num"><Figure minor={row.costToGroupMinor} currency={r.currency} /></td>
                           <td className="sw-num"><Figure minor={row.unrealisedProfitMinor} currency={r.currency} /></td>
@@ -581,7 +591,7 @@ export default function IntercompanyPage() {
                     </tbody>
                     <tfoot>
                       <tr>
-                        <th scope="row" colSpan={4} style={{ textAlign: "end" }}>Totals</th>
+                        <th scope="row" colSpan={5} style={{ textAlign: "end" }}>Totals</th>
                         <td className="sw-num" data-testid="stock-carrying">
                           <Figure minor={u.totalCarryingMinor} currency={r.currency} zero="zero" colour={false} />
                         </td>

@@ -22,7 +22,7 @@ interface Variance {
   income: VSection; expenses: VSection;
   netBudgetMinor: string; netActualMinor: string; netVarianceMinor: string;
   netVarianceBps: number | null; netFavourable: boolean;
-  unbudgetedCount: number; warnings: string[];
+  warnings: string[];
 }
 interface SBlock {
   key: string; label: string; favourableWhen: "above" | "below";
@@ -32,7 +32,7 @@ interface SBlock {
 }
 interface Summary {
   scenario: string; fiscalYear: string; asOf: string; currency: string;
-  yearStartsOn: string; yearEndsOn: string; elapsedDays: number; totalDays: number;
+  yearEndsOn: string; elapsedDays: number; totalDays: number;
   income: SBlock; expenses: SBlock; net: SBlock;
   projectionBasis: string; warnings: string[];
 }
@@ -292,6 +292,31 @@ export default function BudgetPage() {
               </tbody>
             </table>
           </div>
+          {/*
+            * The summary carries its own warnings, and two of them exist only
+            * here: that the projection multiplies a short elapsed period, and
+            * that a scenario holding no budget makes the full-year figures
+            * zero by absence rather than by plan. Both are caveats about the
+            * projected column on this very table, and neither was drawn
+            * anywhere — so the figure that most needs qualifying was the one
+            * figure with nothing beside it.
+            *
+            * Deduped against the variance panel above, which renders its own
+            * list: the two computations share a year-to-date pass, so the
+            * overlapping warnings would otherwise print twice on one screen.
+            */}
+          {s.data.warnings
+            .filter((w) => !(v?.warnings ?? []).includes(w))
+            .map((w, i) => (
+              <div
+                key={i}
+                className="sw-error mx-3 mb-3"
+                role="alert"
+                data-testid="budget-summary-warning"
+              >
+                {w}
+              </div>
+            ))}
           <p className="sw-sub px-3 py-2" style={{ borderTop: "1px solid var(--sw-line)" }} data-testid="projection-basis">
             {s.data.projectionBasis}
           </p>

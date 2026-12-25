@@ -22,9 +22,26 @@ import { todayISO } from "@/lib/utils";
  * retried must never fail to.
  */
 
+/**
+ * What posting answers with.
+ *
+ * `entryId` is kept rather than trimmed, and it is the one field here nothing
+ * draws yet. A bill that has been posted keeps a row on the payables screen and
+ * that row links its journal; a payment closes the open item it settles, so
+ * once the screen reloads there is no row left to carry a link and the entry is
+ * reachable only by opening account 2000 and looking for the reference. This is
+ * the only handle on it the moment it is made, and the sentence the caller
+ * writes is the only place that handle can go.
+ */
 export interface PaymentResult {
   entryId: string;
+  /** The journal reference, e.g. CP-19 — what a person quotes and looks up. */
   reference: string;
+  /**
+   * True when that bank reference had already been posted. The caller has to
+   * say which of the two happened: "recorded" for a payment this press made,
+   * and "already posted, nothing moved a second time" for one it merely found.
+   */
   alreadyPosted: boolean;
 }
 

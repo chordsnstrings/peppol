@@ -14,7 +14,6 @@ interface Facility {
   flatInterestMinor: string | null;
   outstandingMinor: string;
   currentMinor: string; nonCurrentMinor: string; reclassifiedMinor: string; splitPosted: boolean;
-  totalInterestMinor: string;
   covenants: number;
   notes: string | null;
 }

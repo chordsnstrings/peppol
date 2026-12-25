@@ -14,7 +14,6 @@ interface RuleRow {
   approversRequired: number;
   approverRole: string | null;
   approverUserId: string | null;
-  active: boolean;
 }
 interface PendingRow {
   entityId: string;

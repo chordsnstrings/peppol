@@ -44,7 +44,6 @@ import { ClaimLineFields, ClaimLinesTable, type ClaimLineRow, type DraftLine } f
 
 interface ClaimTotalsWire {
   netMinor: string;
-  vatMinor: string;
   recoverableVatMinor: string;
   blockedVatMinor: string;
   expenseMinor: string;
@@ -60,7 +59,6 @@ interface DetailClaim {
   claimedOn: string;
   currency: string;
   status: string;
-  lineCount: number;
   approvedBy: string | null;
   rejectedReason: string | null;
   entryId: string | null;
@@ -89,7 +87,6 @@ interface ClaimDetailResponse {
 interface ApprovalStateWire {
   rejected: boolean;
   approved: boolean;
-  approvalsOutstanding: number;
   rejection: { by: string; at: string; reason: string | null } | null;
   blockers: string[];
   caveats: string[];
@@ -449,17 +446,17 @@ export function ClaimDetail({ claimId, onChanged }: {
             <ul className="mt-1 space-y-1">
               <li className="sw-sub">
                 {claim.entryReference ? (
-                  <>
-                    Posted as <span className="sw-code">{claim.entryReference}</span> —{" "}
-                    <Link href="/accounting/journals" className="sw-link">open the journals</Link>.
-                  </>
+                  <>Posted as <EntryRef entryId={claim.entryId} reference={claim.entryReference} />.</>
                 ) : (
                   "Nothing posted yet, so nothing on the income statement and nothing owed on 2200."
                 )}
               </li>
               <li className="sw-sub">
                 {claim.paidEntryReference ? (
-                  <>Reimbursed as <span className="sw-code">{claim.paidEntryReference}</span>, out of the bank.</>
+                  <>
+                    Reimbursed as <EntryRef entryId={claim.paidEntryId} reference={claim.paidEntryReference} />, out
+                    of the bank.
+                  </>
                 ) : (
                   "Not reimbursed."
                 )}
@@ -470,6 +467,24 @@ export function ClaimDetail({ claimId, onChanged }: {
         </div>
       </div>
     </>
+  );
+}
+
+/**
+ * A journal reference, as the link that opens the register on that entry.
+ *
+ * A claim that has been posted and reimbursed made two entries, and until now
+ * neither could be reached from here: the reference was printed and the link
+ * beside it went to the top of the journals. The reference is resolved from the
+ * entry row itself, so it is nil exactly when the entry has gone, and the id is
+ * checked as well because a link that lands on nothing is worse than plain text.
+ */
+function EntryRef({ entryId, reference }: { entryId: string | null; reference: string }) {
+  if (entryId === null) return <span className="sw-code">{reference}</span>;
+  return (
+    <Link href={`/accounting/journals?entry=${encodeURIComponent(entryId)}`} className="sw-link sw-code">
+      {reference}
+    </Link>
   );
 }
 

@@ -8,7 +8,6 @@ import { Figure, PageHead, Panel, ErrorNote, Loading } from "@/components/ledger
 /* The wire shapes. Every amount arrives as a string of minor units. */
 
 interface TableSummary { key: string; label: string; rowCount: number; columns: string[]; note: string }
-interface TrialBalanceRow { code: string; name: string; debitMinor: string; creditMinor: string; balanceMinor: string }
 interface Manifest {
   formatVersion: string;
   format: "csv" | "json";
@@ -24,7 +23,6 @@ interface Manifest {
     totalDebitMinor: string;
     totalCreditMinor: string;
     trialBalanceAsOf: string;
-    trialBalance: TrialBalanceRow[];
     trialBalanceDebitMinor: string;
     trialBalanceCreditMinor: string;
     trialBalanceDifferenceMinor: string;
@@ -51,8 +49,7 @@ interface ImportPlan {
   entityId: string; asOf: string; currency: string;
   rows: ImportRow[];
   totalDebitMinor: string; totalCreditMinor: string; differenceMinor: string; balanced: boolean;
-  unknownAccounts: string[]; blockers: string[]; linesToPost: number;
-  doesNotCarry: string[]; order: string[];
+  blockers: string[]; linesToPost: number; order: string[];
   alreadyImported: boolean; reference: string | null; entryId: string | null; applied: boolean;
 }
 
@@ -520,7 +517,12 @@ export default function ExportsPage() {
         {plan?.alreadyImported && (
           <div className="sw-note mb-3" role="status" data-testid="import-already">
             An opening position as at {plan.asOf} already exists as{" "}
-            <Link href="/accounting/journals" className="sw-link">{plan.reference}</Link>. Bringing it in again
+            <Link
+              href={plan.entryId ? `/accounting/journals?entry=${encodeURIComponent(plan.entryId)}` : "/accounting/journals"}
+              className="sw-link"
+            >
+              {plan.reference}
+            </Link>. Bringing it in again
             would double it, so it does nothing. To correct it, reverse that entry and import again.
           </div>
         )}

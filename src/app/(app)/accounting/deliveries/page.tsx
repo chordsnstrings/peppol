@@ -13,7 +13,7 @@ interface Note {
   number: string; orderNumber: string | null; customerName: string;
   deliveredOn: string; status: string; carrier: string | null; trackingRef: string | null;
   signedBy: string | null; signedOn: string | null;
-  lineCount: number; quantityMilli: string; costMinor: string;
+  quantityMilli: string; costMinor: string;
   lines: NoteLine[];
 }
 interface Register {

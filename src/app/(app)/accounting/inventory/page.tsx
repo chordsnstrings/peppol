@@ -78,8 +78,8 @@ interface Batch {
 }
 interface BatchTie {
   sku: string; name: string; uom: string;
-  itemMilli: string; itemQuantity: string;
-  batchMilli: string; batchQuantity: string; batchCount: number;
+  itemQuantity: string;
+  batchQuantity: string; batchCount: number;
   differenceMilli: string; difference: string; agrees: boolean;
 }
 interface Expiring {
@@ -95,7 +95,7 @@ interface Reorder {
   quantityMilli: string; quantity: string;
   reorderLevelMilli: string; reorderLevel: string;
   onOrderMilli: string; onOrder: string;
-  shortfallMilli: string; shortfall: string;
+  shortfall: string;
   atLevel: boolean; covered: boolean; orders: OnOrder[];
 }
 interface Stocking {
@@ -131,6 +131,15 @@ function toMilli(text: string): bigint | null {
   if (!/^\d+(\.\d{1,3})?$/.test(t)) return null;
   const [whole, frac = ""] = t.split(".");
   return BigInt(whole) * 1000n + BigInt(frac.padEnd(3, "0"));
+}
+
+/** Thousandths back out as a human reads them. */
+function fromMilli(milli: string): string {
+  const m = BigInt(milli);
+  const neg = m < 0n;
+  const abs = neg ? -m : m;
+  const frac = (abs % 1000n).toString().padStart(3, "0").replace(/0+$/, "");
+  return `${neg ? "-" : ""}${abs / 1000n}${frac ? "." + frac : ""}`;
 }
 
 export default function InventoryPage() {
@@ -452,11 +461,44 @@ function ByLocation({ data }: { data: Stocking["byLocation"] }) {
           </table>
         </div>
       )}
+      {/* Only the items that disagree, and both sides of each: a difference on
+          its own cannot be checked, and the difference was printed in raw
+          thousandths, which read as a quantity a thousand times too large. */}
       {gaps.length > 0 && (
-        <p className="sw-sub px-3 py-2" style={{ borderTop: "1px solid var(--sw-line)", color: "var(--sw-warn)" }}>
-          {gaps.map((g) => `${g.sku} is out by ${g.differenceMilli}`).join("; ")}. The item&rsquo;s own quantity and
-          the sum of where its goods are should be the same number.
-        </p>
+        <>
+          <div className="sw-scroll" style={{ borderTop: "1px solid var(--sw-line-strong)" }}>
+            <table className="sw-table">
+              <caption className="sr-only">
+                Each item whose own quantity and the sum of where its goods are disagree
+              </caption>
+              <thead>
+                <tr>
+                  <th style={{ width: "8rem" }}>SKU</th>
+                  <th>Item</th>
+                  <th className="sw-num" style={{ width: "7rem" }}>Per the item</th>
+                  <th className="sw-num" style={{ width: "7rem" }}>In a location</th>
+                  <th className="sw-num" style={{ width: "7rem" }}>Not assigned</th>
+                  <th className="sw-num" style={{ width: "7rem" }}>Difference</th>
+                </tr>
+              </thead>
+              <tbody>
+                {gaps.map((g) => (
+                  <tr key={g.sku}>
+                    <td className="sw-code">{g.sku}</td>
+                    <td className="max-w-0 truncate">{g.name}</td>
+                    <td className="sw-num">{g.quantity}</td>
+                    <td className="sw-num">{fromMilli(g.locatedMilli)}</td>
+                    <td className="sw-num">{fromMilli(g.unassignedMilli)}</td>
+                    <td className="sw-num"><span className="sw-num-neg">{fromMilli(g.differenceMilli)}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <p className="sw-sub px-3 py-2" style={{ borderTop: "1px solid var(--sw-line)" }}>
+            The item&rsquo;s own quantity and the sum of where its goods are should be the same number.
+          </p>
+        </>
       )}
     </Panel>
   );
@@ -921,7 +963,7 @@ function ItemRecord({ data }: { data: History }) {
                     <tr key={a.entryId}>
                       <td>{a.on}</td>
                       <td className="sw-code">
-                        <Link href={`/accounting/journals/${a.entryId}`} className="sw-link sw-link-btn">{a.reference}</Link>
+                        <Link href={`/accounting/journals?entry=${encodeURIComponent(a.entryId)}`} className="sw-link sw-link-btn">{a.reference}</Link>
                       </td>
                       <td className="max-w-0 truncate">{a.memo ?? <span className="sw-zero">–</span>}</td>
                       <td className="sw-num"><Figure minor={a.valueMinor} /></td>
@@ -968,6 +1010,12 @@ function ItemRecord({ data }: { data: History }) {
                 <th className="sw-num" style={{ width: "6rem" }}>Quantity</th>
                 <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Value</th>
                 <th className="sw-num" style={{ width: "6rem" }}>On hand</th>
+                {/* What the item was worth once each movement had landed. On
+                    first-in-first-out the column after it is the price the issue
+                    bore rather than a rate the balance can be rebuilt from, so
+                    without this the card cannot be read back to the carrying
+                    amount above it. */}
+                <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>Value on hand</th>
                 <th className="sw-num" style={{ width: "var(--sw-col-amount)" }}>
                   {isFifo(item.costMethod) ? "Unit cost borne" : "Unit cost after"}
                 </th>
@@ -983,6 +1031,7 @@ function ItemRecord({ data }: { data: History }) {
                   <td className="sw-num">{m.quantity}</td>
                   <td className="sw-num"><Figure minor={m.valueMinor} /></td>
                   <td className="sw-num">{m.balanceQuantity}</td>
+                  <td className="sw-num"><Figure minor={m.balanceValueMinor} zero="zero" colour={false} /></td>
                   <td className="sw-num"><Figure minor={m.unitCostMinor} colour={false} /></td>
                 </tr>
               ))}

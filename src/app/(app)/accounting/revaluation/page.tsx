@@ -182,11 +182,33 @@ export default function RevaluationPage() {
                         </td>
                       </tr>
                     ))}
+                    {/* The two sides are posted to different accounts and are
+                        shown gross, because a net figure alone does not say
+                        which way the exposure runs — an entity holding a dollar
+                        bank account and owing a dollar payable can net to
+                        almost nothing while both legs are large, and the hedge
+                        decision follows the legs, not the net. */}
+                    <tr>
+                      <th scope="row" colSpan={7} style={{ fontWeight: 400 }}>
+                        Unrealised gain to 4950
+                      </th>
+                      <td className="sw-num" data-testid="total-gain">
+                        <Figure minor={p.totalGainMinor} currency={p.functionalCurrency} zero="zero" colour={false} />
+                      </td>
+                    </tr>
+                    <tr>
+                      <th scope="row" colSpan={7} style={{ fontWeight: 400 }}>
+                        Unrealised loss to 6800
+                      </th>
+                      <td className="sw-num" data-testid="total-loss">
+                        <Figure minor={p.totalLossMinor} currency={p.functionalCurrency} zero="zero" colour={false} />
+                      </td>
+                    </tr>
                   </tbody>
                   <tfoot>
                     <tr>
                       <th scope="row" colSpan={7} style={{ textAlign: "start" }}>
-                        Unrealised gain to 4950, loss to 6800
+                        Net adjustment
                       </th>
                       <td className="sw-num" data-testid="net-difference">
                         <Figure minor={p.netDifferenceMinor} currency={p.functionalCurrency} zero="zero" />

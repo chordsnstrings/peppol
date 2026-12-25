@@ -623,11 +623,43 @@ export default function LayoutsPage() {
                 </div>
               )}
 
+              {preview.coverage.overlapping.length > 0 && (
+                // An account in two rows is the opposite fault to an account in
+                // none, and the worse of the two to find by eye: the report
+                // still adds up, and every total holding both rows is over by
+                // this balance. The warning above names the accounts, so what
+                // this adds is what each of them is worth.
+                <div className="sw-scroll" style={{ borderTop: "1px solid var(--sw-line)" }}>
+                  <table className="sw-table" data-testid="double-counted-table">
+                    <caption className="sr-only">
+                      Accounts picked up by more than one row of this layout, and counted once in each
+                    </caption>
+                    <thead>
+                      <tr>
+                        <th colSpan={3}>In more than one row of this layout</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {preview.coverage.overlapping.map((o) => (
+                        <tr key={o.code} data-testid={`double-counted-${o.code}`}>
+                          <td className="sw-code" style={{ width: "5rem" }}>{o.code}</td>
+                          <td>{o.name}</td>
+                          <td className="sw-num" style={{ width: "var(--sw-col-amount)" }}>
+                            <Figure minor={o.balanceMinor} currency={preview.currency} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               <p className="sw-sub px-3 py-2" style={{ borderTop: "1px solid var(--sw-line)" }} data-testid="preview-note">
                 The figures are the same read as the{" "}
                 <Link href="/accounting/statements" className="sw-link">statements</Link> for these dates, so this
-                report cannot disagree with them by accident — only by leaving an account out, which is what the
-                coverage line above is counting.
+                report cannot disagree with them by accident — only by leaving an account out, or by picking one up
+                in two rows and counting it in both, which is what the coverage line and the two tables above are
+                counting.
               </p>
             </>
           )}

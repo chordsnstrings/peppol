@@ -24,13 +24,18 @@ interface Nci {
   memberNetAssetsMinor: string; memberProfitMinor: string;
   netAssetsMinor: string; profitMinor: string;
 }
+/**
+ * Whether a member's own balance sheet balances is not read here: the route
+ * reports that member by name, by the amount it is out, and with what to do
+ * about it, in the warnings below — a chip in this table would say the same
+ * thing with less of it.
+ */
 interface MemberColumn {
   entityId: string; ownershipBps: number; isParent: boolean; currency: string;
   netProfitMinor: string; totalAssetsMinor: string; netAssetsMinor: string;
-  ownBalanceSheetBalanced: boolean;
 }
 interface Consolidated {
-  groupCode: string; groupName: string; currency: string; from: string; to: string;
+  groupName: string; currency: string; from: string; to: string;
   members: MemberColumn[];
   revenue: Section; costOfSales: Section; grossProfitMinor: string; expenses: Section;
   netProfitMinor: string; profitAttributableToParentMinor: string; profitAttributableToNciMinor: string;
